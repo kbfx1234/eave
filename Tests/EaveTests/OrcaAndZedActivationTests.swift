@@ -1,6 +1,6 @@
 import XCTest
 @testable import Eave
-import EaveCore
+@testable import EaveCore
 
 /// Two hosts whose integrated terminals were unreachable from the island:
 /// Orca (#302) and Zed (#307). Both hand their PTY a rebuilt environment, so
@@ -47,12 +47,80 @@ final class OrcaAndZedActivationTests: XCTestCase {
         let event = try makeEvent([
             "_orca_terminal_handle": "term_abc123",
             "_orca_worktree_id": "wt_1on1",
+            "_orca_agent_session_id": "50fde43c-c561-4ecf-a776-16709da3c17b",
         ])
 
         extractMetadata(into: &sessions, sessionId: "s", event: event)
 
         XCTAssertEqual(sessions["s"]?.orcaTerminalHandle, "term_abc123")
         XCTAssertEqual(sessions["s"]?.orcaWorktreeId, "wt_1on1")
+        XCTAssertEqual(sessions["s"]?.orcaAgentSessionId, "50fde43c-c561-4ecf-a776-16709da3c17b")
+    }
+
+    func testOrcaWorktreeDisplayNameIncludesRepoAndWorktree() {
+        var session = SessionSnapshot()
+        session.cwd = "/Users/me/orca/workspaces/parkenvnl/kraken"
+        XCTAssertEqual(session.displayName, "parkenvnl/kraken")
+
+        session.cwd = "/Users/me/code/parkenvnl"
+        XCTAssertEqual(session.displayName, "parkenvnl")
+    }
+
+    func testOrcaBotResolvesNameFromBotJsonAndRoutesAsBot() {
+        let originalReader = SessionSnapshot.orcaBotConfigData
+        defer {
+            SessionSnapshot.orcaBotConfigData = originalReader
+            SessionSnapshot.resetOrcaBotNameCache()
+        }
+        SessionSnapshot.resetOrcaBotNameCache()
+        SessionSnapshot.orcaBotConfigData = { path in
+            guard path == "/Users/me/.orca/bots/parktopo3d" else { return nil }
+            return Data(#"{"id":"bot-1","name":"ParkTopo3D"}"#.utf8)
+        }
+
+        var session = SessionSnapshot()
+        session.termBundleId = "com.stablyai.orca"
+        session.orcaWorktreeId = "folder:e19933a8-9724-4d96-8f89-88ad2f83ef45"
+        session.orcaAgentSessionId = "50fde43c-c561-4ecf-a776-16709da3c17b"
+        session.cwd = "/Users/me/.orca/bots/parktopo3d"
+
+        XCTAssertEqual(session.displayName, "ParkTopo3D")
+        XCTAssertEqual(session.terminalName, "Orca Bot")
+        XCTAssertEqual(
+            TerminalActivator.orcaTarget(for: session),
+            .bot(slug: "parktopo3d", displayName: "ParkTopo3D")
+        )
+    }
+
+    func testOrcaStructuredChatUsesAgentSessionIdWhenNoTerminalHandleOrGitWorktree() {
+        var session = SessionSnapshot()
+        session.termBundleId = "com.stablyai.orca"
+        session.orcaAgentSessionId = "0c8346b7-1177-49a8-8263-b2b031779d73"
+        session.cwd = "/Users/me/code/Demo/vpn"
+
+        XCTAssertEqual(session.terminalName, "Orca")
+        XCTAssertEqual(
+            TerminalActivator.orcaTarget(for: session),
+            .agentSession(id: "0c8346b7-1177-49a8-8263-b2b031779d73", fallbackCwd: "/Users/me/code/Demo/vpn")
+        )
+    }
+
+    func testParseOrcaAgentPlaceExtractsWorktreeAndWorkspace() throws {
+        let json = """
+        {
+          "ok": true,
+          "result": {
+            "orcaSessionId": "0c8346b7-1177-49a8-8263-b2b031779d73",
+            "places": [{
+              "worktreeId": "repo-1::/Users/me/code/Demo/vpn::workspace:8d5f",
+              "workspace": "anchovy"
+            }]
+          }
+        }
+        """
+        let place = try XCTUnwrap(TerminalActivator.parseOrcaAgentPlace(from: Data(json.utf8)))
+        XCTAssertEqual(place.worktreeId, "repo-1::/Users/me/code/Demo/vpn::workspace:8d5f")
+        XCTAssertEqual(place.workspace, "anchovy")
     }
 
     func testOrcaIsLabelledEvenWhenItStrippedTermProgram() {

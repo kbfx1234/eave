@@ -156,7 +156,7 @@ public struct HookIntake {
         "WEZTERM_PANE",
         "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
         "SUPERSET_WORKSPACE_ID", "SUPERSET_PANE_ID", "SUPERSET_TERMINAL_ID",
-        "ORCA_TERMINAL_HANDLE", "ORCA_WORKTREE_ID",
+        "ORCA_TERMINAL_HANDLE", "ORCA_WORKTREE_ID", "ORCA_AGENT_SESSION_ID",
         ClaudeDesktopCodeSession.hostSessionEnvKey,
     ]
 
@@ -683,6 +683,9 @@ public struct HookIntake {
         }
         if let orcaWorktree = env["ORCA_WORKTREE_ID"], !orcaWorktree.isEmpty {
             json["_orca_worktree_id"] = orcaWorktree
+        }
+        if let orcaAgentSession = env["ORCA_AGENT_SESSION_ID"], !orcaAgentSession.isEmpty {
+            json["_orca_agent_session_id"] = orcaAgentSession
         }
 
         // Claude Desktop Code tab: Claude Desktop's own id for this session. The hook's

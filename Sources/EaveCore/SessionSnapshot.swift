@@ -184,6 +184,10 @@ public struct SessionSnapshot: Sendable {
     /// Claude Agent Teams sessions), which is what used to send click-to-jump
     /// to a blank Terminal.app window.
     public var orcaWorktreeId: String?
+    /// Orca structured chat agent session id (ORCA_AGENT_SESSION_ID). Carried by
+    /// Orca chat/bot sessions that have no PTY handle or ORCA_WORKTREE_ID, and
+    /// distinguishes multiple virtual workspaces sharing one cwd.
+    public var orcaAgentSessionId: String?
     /// Claude Desktop's own id for a Code-tab session (`local_…`, from
     /// CLAUDE_CODE_HOST_SESSION_ID) — what its `claude://claude.ai/epitaxy/<id>`
     /// link takes to open that exact session instead of just raising the app.
@@ -581,6 +585,13 @@ public struct SessionSnapshot: Sendable {
 
     /// Resolve a human project folder label from a cwd path.
     static func resolvedProjectDisplayName(from cwd: String) -> String {
+        if let botName = orcaBotDisplayName(from: cwd) {
+            return botName
+        }
+        if let worktreeName = orcaWorktreeDisplayName(from: cwd) {
+            return worktreeName
+        }
+
         var name = displayNameLeafFromCursorProjectsPath(cwd)
             ?? (cwd as NSString).lastPathComponent
 
@@ -604,6 +615,63 @@ public struct SessionSnapshot: Sendable {
             }
         }
         return name
+    }
+
+    /// Orca places git worktrees at `~/orca/workspaces/<repo>/<worktree>`.
+    /// Taking only `lastPathComponent` hides the repo behind random creature
+    /// slugs (`kraken`, `shipworm`), so show `<repo>/<worktree>`.
+    public static func orcaWorktreeDisplayName(from cwd: String) -> String? {
+        let components = URL(fileURLWithPath: cwd).standardizedFileURL.pathComponents
+            .filter { $0 != "/" }
+        guard components.count >= 4 else { return nil }
+        let idx = components.count - 4
+        guard components[idx] == "orca", components[idx + 1] == "workspaces" else { return nil }
+        let repo = components[idx + 2]
+        let worktree = components[idx + 3]
+        guard !repo.isEmpty, !worktree.isEmpty else { return nil }
+        return repo == worktree ? repo : "\(repo)/\(worktree)"
+    }
+
+    /// Orca bots run out of `~/.orca/bots/<slug>` with metadata in `bot.json`.
+    public static func orcaBotSlug(from cwd: String) -> String? {
+        let components = URL(fileURLWithPath: cwd).standardizedFileURL.pathComponents
+            .filter { $0 != "/" }
+        guard components.count >= 3 else { return nil }
+        let idx = components.count - 3
+        guard components[idx] == ".orca", components[idx + 1] == "bots" else { return nil }
+        let slug = components[idx + 2]
+        return slug.isEmpty ? nil : slug
+    }
+
+    private static let orcaBotNameCache = NSCache<NSString, NSString>()
+
+    /// Test hook for reading `<botDir>/bot.json` without touching the user's `~/.orca`.
+    static var orcaBotConfigData: (String) -> Data? = { botDir in
+        FileManager.default.contents(atPath: (botDir as NSString).appendingPathComponent("bot.json"))
+    }
+
+    static func resetOrcaBotNameCache() {
+        orcaBotNameCache.removeAllObjects()
+    }
+
+    /// Resolve an Orca bot's display name from `<botDir>/bot.json` (`name`),
+    /// falling back to the folder slug. Memoized because `displayName` runs
+    /// during SwiftUI renders.
+    public static func orcaBotDisplayName(from cwd: String) -> String? {
+        guard let slug = orcaBotSlug(from: cwd) else { return nil }
+        let normalized = URL(fileURLWithPath: cwd).standardizedFileURL.path
+        if let cached = orcaBotNameCache.object(forKey: normalized as NSString) {
+            return cached as String
+        }
+        var resolved = slug
+        if let data = orcaBotConfigData(normalized),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let rawName = json["name"] as? String {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { resolved = trimmed }
+        }
+        orcaBotNameCache.setObject(resolved as NSString, forKey: normalized as NSString)
+        return resolved
     }
 
     /// Cursor stores projects under `~/.cursor/projects/<encoded>/…` where slashes
@@ -1003,7 +1071,10 @@ public struct SessionSnapshot: Sendable {
             if lower == "com.mitchellh.ghostty" { return "Ghostty" }
             if lower.contains("iterm2") { return "iTerm2" }
             if lower.contains("kitty") { return "Kitty" }
-            if lower == "com.stablyai.orca" { return "Orca" }
+            if lower == "com.stablyai.orca" {
+                if let cwd, Self.orcaBotSlug(from: cwd) != nil { return "Orca Bot" }
+                return "Orca"
+            }
             if lower == "com.superlogical.rex" || lower.contains("superlogical.rex") { return "Rex" }
             if lower.contains("alacritty") { return "Alacritty" }
             if lower.contains("wezterm") { return "WezTerm" }
@@ -1036,7 +1107,10 @@ public struct SessionSnapshot: Sendable {
         if supersetWorkspaceId != nil || supersetPaneId != nil { return "Superset" }
         // Orca strips TERM_PROGRAM for Claude Agent Teams sessions, so its own
         // ORCA_* vars are the only label that survives every launch path (#302).
-        if orcaTerminalHandle != nil || orcaWorktreeId != nil { return "Orca" }
+        if orcaTerminalHandle != nil || orcaWorktreeId != nil || orcaAgentSessionId != nil {
+            if let cwd, Self.orcaBotSlug(from: cwd) != nil { return "Orca Bot" }
+            return "Orca"
+        }
         // Rex's own ids survive even when TERM_PROGRAM is filtered by a hook
         // wrapper, and are more reliable than an inherited terminal name.
         if rexBlockId != nil || rexSessionId != nil { return "Rex" }
@@ -1926,6 +2000,10 @@ private func applyEnvMetadata(into sessions: inout [String: SessionSnapshot], se
        let worktree = env["ORCA_WORKTREE_ID"], !worktree.isEmpty {
         sessions[sessionId]?.orcaWorktreeId = worktree
     }
+    if sessions[sessionId]?.orcaAgentSessionId == nil,
+       let agentSession = env["ORCA_AGENT_SESSION_ID"], !agentSession.isEmpty {
+        sessions[sessionId]?.orcaAgentSessionId = agentSession
+    }
     if sessions[sessionId]?.claudeDesktopSessionId == nil,
        let host = env[ClaudeDesktopCodeSession.hostSessionEnvKey],
        ClaudeDesktopCodeSession.isValidHostSessionId(host) {
@@ -2261,6 +2339,9 @@ public func extractMetadata(into sessions: inout [String: SessionSnapshot], sess
     }
     if let orcaWorktree = event.rawJSON["_orca_worktree_id"] as? String, !orcaWorktree.isEmpty {
         sessions[sessionId]?.orcaWorktreeId = orcaWorktree
+    }
+    if let orcaAgentSession = event.rawJSON["_orca_agent_session_id"] as? String, !orcaAgentSession.isEmpty {
+        sessions[sessionId]?.orcaAgentSessionId = orcaAgentSession
     }
     // Claude Desktop Code-tab session id (injected by bridge from
     // CLAUDE_CODE_HOST_SESSION_ID).

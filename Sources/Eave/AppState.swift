@@ -3775,6 +3775,9 @@ final class AppState {
             snapshot.rexSessionId = p.rexSessionId
             snapshot.rexBlockId = p.rexBlockId
             snapshot.rexTerm = p.rexTerm
+            snapshot.orcaTerminalHandle = p.orcaTerminalHandle
+            snapshot.orcaWorktreeId = p.orcaWorktreeId
+            snapshot.orcaAgentSessionId = p.orcaAgentSessionId
             snapshot.claudeDesktopSessionId = p.claudeDesktopSessionId
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
             snapshot.hooksFromAppServerDaemon = p.hooksFromAppServerDaemon ?? false

@@ -64,6 +64,9 @@ struct PersistedSession: Codable {
     var rexSessionId: String? = nil
     var rexBlockId: String? = nil
     var rexTerm: String? = nil
+    var orcaTerminalHandle: String? = nil
+    var orcaWorktreeId: String? = nil
+    var orcaAgentSessionId: String? = nil
     var statusIsUnconfirmed: Bool? = nil
     var hasUnreadCompletion: Bool? = nil
     /// A card whose hooks come from Codex's app-server daemon
@@ -173,6 +176,9 @@ enum SessionPersistence {
                 rexSessionId: s.rexSessionId,
                 rexBlockId: s.rexBlockId,
                 rexTerm: s.rexTerm,
+                orcaTerminalHandle: s.orcaTerminalHandle,
+                orcaWorktreeId: s.orcaWorktreeId,
+                orcaAgentSessionId: s.orcaAgentSessionId,
                 statusIsUnconfirmed: (s.statusIsUnconfirmed || s.status != .idle) ? true : nil,
                 hasUnreadCompletion: s.hasUnreadCompletion ? true : nil,
                 hooksFromAppServerDaemon: s.hooksFromAppServerDaemon ? true : nil

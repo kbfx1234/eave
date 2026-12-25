@@ -1031,23 +1031,107 @@ struct TerminalActivator {
     enum OrcaTarget: Equatable {
         case terminal(String)
         case worktree(String)
+        case bot(slug: String, displayName: String?)
+        case agentSession(id: String, fallbackCwd: String?)
         case app
+    }
+
+    struct OrcaAgentPlace: Equatable {
+        let worktreeId: String?
+        let workspace: String?
     }
 
     static func orcaTarget(for session: SessionSnapshot) -> OrcaTarget? {
         if let handle = session.orcaTerminalHandle, !handle.isEmpty {
             return .terminal(handle)
         }
-        if let worktreeId = session.orcaWorktreeId, !worktreeId.isEmpty {
+        let isOrcaHost = session.termBundleId?.lowercased() == orcaBundleId
+            || session.termApp?.lowercased() == "orca"
+            || session.orcaWorktreeId != nil
+            || session.orcaAgentSessionId != nil
+        guard isOrcaHost else { return nil }
+
+        // Orca bots live under `~/.orca/bots/<slug>` and back a `folder:` workspace.
+        // `orca worktree activate` rejects folder workspaces, so route bots directly
+        // to window focus / `orca open --new-window --bot <slug>`.
+        if let cwd = session.cwd, let slug = SessionSnapshot.orcaBotSlug(from: cwd) {
+            return .bot(slug: slug, displayName: SessionSnapshot.orcaBotDisplayName(from: cwd))
+        }
+        if let worktreeId = session.orcaWorktreeId, !worktreeId.isEmpty, !worktreeId.hasPrefix("folder:") {
             return .worktree("id:\(worktreeId)")
         }
-        // Orca chat processes can have only the bundle ID, with no TERM_PROGRAM or PTY.
-        guard session.termBundleId?.lowercased() == orcaBundleId
-            || session.termApp?.lowercased() == "orca" else { return nil }
+        if let agentSessionId = session.orcaAgentSessionId, !agentSessionId.isEmpty {
+            return .agentSession(id: agentSessionId, fallbackCwd: session.cwd)
+        }
         if let cwd = session.cwd, cwd.hasPrefix("/") {
             return .worktree("path:\(cwd)")
         }
         return .app
+    }
+
+    /// Parse the first place returned by `orca agent show --id <id> --json`.
+    static func parseOrcaAgentPlace(from data: Data) -> OrcaAgentPlace? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["ok"] as? Bool) == true,
+              let result = root["result"] as? [String: Any],
+              let places = result["places"] as? [[String: Any]],
+              let first = places.first else { return nil }
+        let worktreeId = (first["worktreeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = (first["workspace"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return OrcaAgentPlace(
+            worktreeId: worktreeId?.isEmpty == true ? nil : worktreeId,
+            workspace: workspace?.isEmpty == true ? nil : workspace
+        )
+    }
+
+    private static func findOrcaBinary() -> String? {
+        findBinary("orca", extraPaths: [
+            "/Applications/Orca.app/Contents/Resources/bin/orca",
+            NSHomeDirectory() + "/Applications/Orca.app/Contents/Resources/bin/orca",
+        ])
+    }
+
+    private static func hasOpenOrcaWindow(matching needles: [String]) -> Bool {
+        let lowerNeedles = needles.map { $0.lowercased() }.filter { !$0.isEmpty }
+        guard !lowerNeedles.isEmpty else { return false }
+        let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        for info in infoList {
+            guard let owner = info[kCGWindowOwnerName as String] as? String,
+                  owner.localizedCaseInsensitiveCompare("Orca") == .orderedSame,
+                  let name = info[kCGWindowName as String] as? String,
+                  !name.isEmpty else { continue }
+            let lowerName = name.lowercased()
+            if lowerNeedles.contains(where: { lowerName.contains($0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func raiseOrcaWindow(matching needles: [String]) {
+        let filtered = needles.filter { !$0.isEmpty }
+        guard !filtered.isEmpty else { return }
+        let conditions = filtered
+            .map { "wName contains \"\(escapeAppleScript($0))\"" }
+            .joined(separator: " or ")
+        let script = """
+        tell application "System Events"
+            tell process "Orca"
+                set frontmost to true
+                repeat with w in windows
+                    try
+                        set wName to name of w as text
+                        if \(conditions) then
+                            perform action "AXRaise" of w
+                            return
+                        end if
+                    end try
+                end repeat
+            end tell
+        end tell
+        """
+        runAppleScript(script)
     }
 
     private static func activateOrca(_ target: OrcaTarget) {
@@ -1057,18 +1141,54 @@ struct TerminalActivator {
             bringToFront("Orca")
         }
 
-        let args: [String]
         switch target {
-        case .terminal(let handle): args = ["terminal", "switch", "--terminal", handle, "--json"]
-        case .worktree(let selector): args = ["worktree", "activate", "--worktree", selector, "--json"]
-        case .app: return
-        }
-        guard let bin = findBinary("orca", extraPaths: [
-            "/Applications/Orca.app/Contents/Resources/bin/orca",
-            NSHomeDirectory() + "/Applications/Orca.app/Contents/Resources/bin/orca",
-        ]) else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = runProcess(bin, args: args)
+        case .app:
+            return
+        case .terminal(let handle):
+            guard let bin = findOrcaBinary() else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = runProcess(bin, args: ["terminal", "switch", "--terminal", handle, "--json"])
+            }
+        case .worktree(let selector):
+            guard let bin = findOrcaBinary() else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = runProcess(bin, args: ["worktree", "activate", "--worktree", selector, "--json"])
+            }
+        case .bot(let slug, let displayName):
+            var needles: [String] = []
+            if let displayName, !displayName.isEmpty { needles.append(displayName) }
+            if !needles.contains(where: { $0.caseInsensitiveCompare(slug) == .orderedSame }) {
+                needles.append(slug)
+            }
+            // Reuse an already-open bot window so repeated clicks never spawn duplicates.
+            if hasOpenOrcaWindow(matching: needles) {
+                raiseOrcaWindow(matching: needles)
+                return
+            }
+            guard let bin = findOrcaBinary() else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = runProcess(bin, args: ["open", "--new-window", "--bot", slug, "--json"])
+            }
+        case .agentSession(let id, let fallbackCwd):
+            guard let bin = findOrcaBinary() else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let data = runProcess(bin, args: ["agent", "show", "--id", id, "--json"]),
+                   let place = parseOrcaAgentPlace(from: data) {
+                    if let wt = place.worktreeId, !wt.hasPrefix("folder:") {
+                        _ = runProcess(bin, args: ["worktree", "activate", "--worktree", "id:\(wt)", "--json"])
+                        return
+                    }
+                    if let workspace = place.workspace {
+                        DispatchQueue.main.async {
+                            raiseOrcaWindow(matching: [workspace])
+                        }
+                        return
+                    }
+                }
+                if let fallbackCwd, fallbackCwd.hasPrefix("/") {
+                    _ = runProcess(bin, args: ["worktree", "activate", "--worktree", "path:\(fallbackCwd)", "--json"])
+                }
+            }
         }
     }
 
