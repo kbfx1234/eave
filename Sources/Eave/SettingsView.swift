@@ -1,0 +1,3192 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+import EaveCore
+
+// MARK: - Navigation Model
+
+enum SettingsPage: String, Identifiable, Hashable {
+    case general
+    case behavior
+    case appearance
+    case mascots
+    case sound
+    case notifications
+    case shortcuts
+    case hooks
+    case automation
+    case remote
+    case about
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape.fill"
+        case .behavior: return "slider.horizontal.3"
+        case .appearance: return "paintbrush.fill"
+        case .mascots: return "waveform.path"
+        case .sound: return "speaker.wave.2.fill"
+        case .notifications: return "bell.badge.fill"
+        case .shortcuts: return "command.circle.fill"
+        case .hooks: return "link.circle.fill"
+        case .automation: return "bolt.shield.fill"
+        case .remote: return "network"
+        case .about: return "info.circle.fill"
+        }
+    }
+}
+
+private struct SidebarGroup: Hashable {
+    let titleKey: String?
+    let pages: [SettingsPage]
+}
+
+private let sidebarGroups: [SidebarGroup] = [
+    SidebarGroup(titleKey: "settings_group_basics", pages: [.general, .behavior, .appearance, .mascots, .shortcuts]),
+    SidebarGroup(titleKey: "settings_group_integrations", pages: [.sound, .notifications, .hooks, .automation, .remote]),
+    SidebarGroup(titleKey: "settings_group_system", pages: [.about]),
+]
+
+// MARK: - Main View
+
+struct SettingsView: View {
+    @ObservedObject private var l10n = L10n.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var selectedPage: SettingsPage
+    var appState: AppState?
+
+    /// `initialPage` opens the window on that page (the offscreen UI gallery
+    /// renders every page through it).
+    init(appState: AppState? = nil, initialPage: SettingsPage = .general) {
+        self.appState = appState
+        _selectedPage = State(initialValue: initialPage)
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $selectedPage) {
+                ForEach(sidebarGroups, id: \.titleKey) { group in
+                    Section {
+                        ForEach(group.pages) { page in
+                            SidebarRow(page: page, selected: selectedPage == page, dark: colorScheme == .dark)
+                                .tag(page)
+                        }
+                    } header: {
+                        if let titleKey = group.titleKey {
+                            Text(l10n[titleKey])
+                                .foregroundStyle(colorScheme == .dark ? ObsidianPaper.shellTextPrimary : ObsidianPaper.inkSecondary)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(204)
+        } detail: {
+            Group {
+                switch selectedPage {
+                case .general: GeneralPage(appState: appState)
+                case .behavior: BehaviorPage(appState: appState)
+                case .appearance: AppearancePage()
+                case .mascots: AgentStatusPage()
+                case .sound: SoundPage()
+                case .notifications: NotificationsPage()
+                case .shortcuts: ShortcutsPage()
+                case .hooks: HooksPage(appState: appState)
+                case .automation: AutomationPage()
+                case .remote: RemoteHostsPage()
+                case .about: AboutPage()
+                }
+            }
+        }
+        .toolbar(removing: .sidebarToggle)
+        .tint(ObsidianPaper.precisionBlue)
+    }
+}
+
+// MARK: - Remote Page
+
+private struct RemoteHostsPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var remoteManager = RemoteManager.shared
+
+    @State private var name = ""
+    @State private var host = ""
+    @State private var user = ""
+    @State private var port = ""
+    @State private var identityFile = ""
+    @State private var authSocket = ""
+    @State private var cwdFilter = ""
+    @State private var autoConnect = false
+    @State private var agentsRunAsOtherUsers = false
+
+    var body: some View {
+        Form {
+            Section(l10n["remote_hosts"]) {
+                if remoteManager.hosts.isEmpty {
+                    Text(l10n["remote_hosts_empty"])
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(remoteManager.hosts) { remoteHost in
+                        RemoteHostRow(host: remoteHost)
+                    }
+                }
+            }
+
+            Section(l10n["add_remote_host"]) {
+                TextField(l10n["remote_name"], text: $name)
+                TextField(l10n["remote_host"], text: $host)
+                TextField(l10n["remote_user"], text: $user)
+                TextField(l10n["remote_port"], text: $port)
+                TextField(l10n["remote_identity"], text: $identityFile)
+                TextField(l10n["remote_auth_socket"], text: $authSocket,
+                          prompt: Text(l10n["remote_auth_socket_placeholder"]))
+                TextField(l10n["remote_cwd_filter"], text: $cwdFilter,
+                          prompt: Text(l10n["remote_cwd_filter_placeholder"]))
+                Text(l10n["remote_cwd_filter_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle(l10n["remote_auto_connect"], isOn: $autoConnect)
+                Toggle(l10n["remote_other_users"], isOn: $agentsRunAsOtherUsers)
+                Text(l10n["remote_other_users_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button(l10n["remote_add_button"]) {
+                    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedName.isEmpty, !trimmedHost.isEmpty else { return }
+
+                    remoteManager.addHost(RemoteHost(
+                        name: trimmedName,
+                        host: trimmedHost,
+                        user: user.trimmingCharacters(in: .whitespacesAndNewlines),
+                        port: Int(port.trimmingCharacters(in: .whitespacesAndNewlines)),
+                        identityFile: identityFile.trimmingCharacters(in: .whitespacesAndNewlines),
+                        autoConnect: autoConnect,
+                        authSocket: authSocket.trimmingCharacters(in: .whitespacesAndNewlines),
+                        cwdFilter: cwdFilter.trimmingCharacters(in: .whitespacesAndNewlines),
+                        agentsRunAsOtherUsers: agentsRunAsOtherUsers
+                    ))
+
+                    name = ""
+                    host = ""
+                    user = ""
+                    port = ""
+                    identityFile = ""
+                    authSocket = ""
+                    cwdFilter = ""
+                    autoConnect = false
+                    agentsRunAsOtherUsers = false
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Section {
+                Text(l10n["remote_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct RemoteHostRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var remoteManager = RemoteManager.shared
+    let host: RemoteHost
+
+    @State private var cwdFilterDraft = ""
+
+    private var status: SSHForwarder.Status {
+        remoteManager.connectionStatus[host.id] ?? .disconnected
+    }
+
+    private var statusText: String {
+        switch status {
+        case .connected:
+            return l10n["remote_connected"]
+        case .connecting:
+            return l10n["remote_connecting"]
+        case .disconnected:
+            return l10n["remote_disconnected"]
+        case .failed(let message):
+            return message
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(host.name)
+                    Text(host.displayAddress)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if remoteManager.installRunning[host.id] == true {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            Text(statusText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+            if let message = remoteManager.lastMessage[host.id], !message.isEmpty {
+                // Per-CLI install results end with the custom CLIs, whose skip reason
+                // (e.g. the config dir that was not found) is the actionable part —
+                // two lines truncated it away (#342). Selectable so the path can be copied.
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(5)
+                    .textSelection(.enabled)
+                    .help(message)
+            }
+
+            // Editable per-host session scope (#240) — saved on submit / focus loss.
+            TextField(l10n["remote_cwd_filter"], text: $cwdFilterDraft,
+                      prompt: Text(l10n["remote_cwd_filter_placeholder"]))
+                .font(.system(size: 11, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .onAppear { cwdFilterDraft = host.cwdFilter }
+                .onChange(of: host.cwdFilter) { _, newValue in cwdFilterDraft = newValue }
+                .onSubmit { saveCwdFilter() }
+
+            // Who may use Eave's socket on the host; a connected host
+            // reconnects to apply it.
+            Toggle(l10n["remote_other_users"], isOn: Binding(
+                get: { host.agentsRunAsOtherUsers },
+                set: { newValue in
+                    guard newValue != host.agentsRunAsOtherUsers else { return }
+                    var updated = host
+                    updated.agentsRunAsOtherUsers = newValue
+                    remoteManager.updateHost(updated)
+                }
+            ))
+            .font(.system(size: 11))
+            .help(l10n["remote_other_users_hint"])
+
+            HStack(spacing: 8) {
+                switch status {
+                case .connected, .connecting:
+                    Button(l10n["remote_disconnect"]) {
+                        remoteManager.disconnect(id: host.id)
+                    }
+                default:
+                    Button(l10n["remote_connect"]) {
+                        remoteManager.connect(id: host.id)
+                    }
+                    // Failed but still wanted: it keeps coming back on its own
+                    // (retries, wake, network) until told to stop.
+                    if remoteManager.wantsConnection(id: host.id) {
+                        Button(l10n["remote_disconnect"]) {
+                            remoteManager.disconnect(id: host.id)
+                        }
+                    }
+                }
+
+                Button(l10n["reinstall"]) {
+                    remoteManager.reconnect(id: host.id)
+                }
+
+                Button(role: .destructive) {
+                    remoteManager.removeHost(id: host.id)
+                } label: {
+                    Text(l10n["remote_remove"])
+                }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func saveCwdFilter() {
+        let trimmed = cwdFilterDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != host.cwdFilter else { return }
+        var updated = host
+        updated.cwdFilter = trimmed
+        remoteManager.updateHost(updated)
+    }
+}
+
+private struct PageHeader: View {
+    let title: String
+    var body: some View {
+        EmptyView()
+    }
+}
+
+private struct SidebarRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    let page: SettingsPage
+    let selected: Bool
+    let dark: Bool
+
+    var body: some View {
+        Label {
+            Text(l10n[page.rawValue])
+                .font(.system(size: 13))
+                .foregroundStyle(dark ? ObsidianPaper.shellTextPrimary : ObsidianPaper.inkPrimary)
+                .padding(.leading, 2)
+        } icon: {
+            Image(systemName: page.icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(selected ? (dark ? ObsidianPaper.shellTextPrimary : ObsidianPaper.precisionBlue) : (dark ? ObsidianPaper.shellTextPrimary : ObsidianPaper.inkSecondary))
+                .frame(width: 20)
+        }
+    }
+}
+
+// MARK: - General Page
+
+private struct GeneralPage: View {
+    var appState: AppState?
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.displayChoice) private var displayChoice = SettingsDefaults.displayChoice
+    @AppStorage(SettingsKey.allowHorizontalDrag) private var allowHorizontalDrag = SettingsDefaults.allowHorizontalDrag
+    @AppStorage(SettingsKey.avoidMenuBarIcons) private var avoidMenuBarIcons = SettingsDefaults.avoidMenuBarIcons
+    @State private var launchAtLogin: Bool
+
+    init(appState: AppState? = nil) {
+        self.appState = appState
+        _launchAtLogin = State(initialValue: SettingsManager.shared.launchAtLogin)
+    }
+
+    /// The stored choice as the picker's rows name it: a pin saved as a
+    /// screen index selects its display's row.
+    private var displayChoiceSelection: Binding<String> {
+        Binding(
+            get: {
+                DisplayChoice.pickerSelection(
+                    displayChoice, displayUUIDs: NSScreen.screens.map(ScreenDetector.displayUUID(for:))
+                )
+            },
+            set: { displayChoice = $0 }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(l10n["language"], selection: $l10n.language) {
+                    Text(l10n["system_language"]).tag("system")
+                    Text("English").tag("en")
+                    Text("简体中文").tag("zh")
+                    Text("繁體中文").tag("zh-Hant")
+                    Text("Deutsch").tag("de")
+                    Text("日本語").tag("ja")
+                    Text("한국어").tag("ko")
+                    Text("Türkçe").tag("tr")
+                }
+                Toggle(l10n["launch_at_login"], isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, v in
+                        SettingsManager.shared.launchAtLogin = v
+                    }
+                Toggle(l10n["allow_horizontal_drag"], isOn: $allowHorizontalDrag)
+                    .onChange(of: allowHorizontalDrag) { _, enabled in
+                        if !enabled {
+                            SettingsManager.shared.panelHorizontalOffset = 0
+                        }
+                    }
+                Text(l10n["allow_horizontal_drag_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle(l10n["avoid_menu_bar_icons"], isOn: $avoidMenuBarIcons)
+                Text(l10n["avoid_menu_bar_icons_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker(l10n["display"], selection: displayChoiceSelection) {
+                    let uuids = NSScreen.screens.map(ScreenDetector.displayUUID(for:))
+                    Text(l10n["auto"]).tag(DisplayChoice.auto)
+                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
+                        let name = screen.localizedName
+                        let isBuiltin = name.contains("Built-in") || name.contains("内置")
+                        let label = isBuiltin ? l10n["builtin_display"] : name
+                        Text(label).tag(DisplayChoice.tag(forDisplayAt: index, displayUUIDs: uuids))
+                    }
+                    // The pin stays while its display is away; so does its row.
+                    if DisplayChoice.resolve(displayChoice, displayUUIDs: uuids) == .pinnedDisplayMissing {
+                        Text(l10n["display_not_connected"]).tag(displayChoice)
+                    }
+                }
+            }
+
+            Section(l10n["onboarding_section_title"]) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l10n["onboarding_reopen_title"])
+                        Text(l10n["onboarding_reopen_desc"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(l10n["onboarding_reopen_button"]) {
+                        OnboardingWindowController.shared.show(appState: appState)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Behavior Page
+
+private struct BehaviorPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    var appState: AppState?
+
+    @AppStorage(SettingsKey.hideInFullscreen) private var hideInFullscreen = SettingsDefaults.hideInFullscreen
+    @AppStorage(SettingsKey.hideWhenNoSession) private var hideWhenNoSession = SettingsDefaults.hideWhenNoSession
+    @AppStorage(SettingsKey.smartSuppress) private var smartSuppress = SettingsDefaults.smartSuppress
+    @AppStorage(SettingsKey.collapseOnMouseLeave) private var collapseOnMouseLeave = SettingsDefaults.collapseOnMouseLeave
+    @AppStorage(SettingsKey.autoCollapseAfterSessionJump) private var autoCollapseAfterSessionJump = SettingsDefaults.autoCollapseAfterSessionJump
+    @AppStorage(SettingsKey.autoExpandOnPermission) private var autoExpandOnPermission = SettingsDefaults.autoExpandOnPermission
+    @AppStorage(SettingsKey.followUpReminderMinutes) private var followUpReminderMinutes = SettingsDefaults.followUpReminderMinutes
+    // Seeded through the migration shim so a legacy autoExpandOnCompletion=false
+    // shows up as "off" here; writes go to the new key via onChange.
+    @State private var completionStyle: String = AppState.completionStyle().rawValue
+    @AppStorage(SettingsKey.pluginSessionMode) private var pluginSessionMode = SettingsDefaults.pluginSessionMode
+    @AppStorage(SettingsKey.hapticOnHover) private var hapticOnHover = SettingsDefaults.hapticOnHover
+    @AppStorage(SettingsKey.hapticIntensity) private var hapticIntensity = SettingsDefaults.hapticIntensity
+    @AppStorage(SettingsKey.hoverExpandDelay) private var hoverExpandDelay = SettingsDefaults.hoverExpandDelay
+    @AppStorage(SettingsKey.autoExpandOnQuestion) private var autoExpandOnQuestion = SettingsDefaults.autoExpandOnQuestion
+    @AppStorage(SettingsKey.sessionTimeout) private var sessionTimeout = SettingsDefaults.sessionTimeout
+    @AppStorage(SettingsKey.rotationInterval) private var rotationInterval = SettingsDefaults.rotationInterval
+    @AppStorage(SettingsKey.maxToolHistory) private var maxToolHistory = SettingsDefaults.maxToolHistory
+
+    private var pluginSessionModeBinding: Binding<String> {
+        Binding(
+            get: { pluginSessionMode },
+            set: { newMode in
+                guard pluginSessionMode != newMode else { return }
+                pluginSessionMode = newMode
+                appState?.applyCurrentPluginSessionMode()
+            }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section(l10n["display_section"]) {
+                BehaviorToggleRow(
+                    title: l10n["hide_in_fullscreen"],
+                    desc: l10n["hide_in_fullscreen_desc"],
+                    isOn: $hideInFullscreen,
+                    animation: .hideFullscreen
+                )
+                BehaviorToggleRow(
+                    title: l10n["hide_when_no_session"],
+                    desc: l10n["hide_when_no_session_desc"],
+                    isOn: $hideWhenNoSession,
+                    animation: .hideNoSession
+                )
+                BehaviorToggleRow(
+                    title: l10n["smart_suppress"],
+                    desc: l10n["smart_suppress_desc"],
+                    isOn: $smartSuppress,
+                    animation: .smartSuppress
+                )
+                BehaviorToggleRow(
+                    title: l10n["auto_expand_on_permission"],
+                    desc: l10n["auto_expand_on_permission_desc"],
+                    isOn: $autoExpandOnPermission,
+                    animation: .autoExpandPermission
+                )
+                BehaviorToggleRow(
+                    title: l10n["auto_expand_on_question"],
+                    desc: l10n["auto_expand_on_question_desc"],
+                    isOn: $autoExpandOnQuestion,
+                    animation: .autoExpandQuestion
+                )
+                BehaviorToggleRow(
+                    title: l10n["collapse_on_mouse_leave"],
+                    desc: l10n["collapse_on_mouse_leave_desc"],
+                    isOn: $collapseOnMouseLeave,
+                    animation: .collapseMouseLeave
+                )
+                BehaviorToggleRow(
+                    title: l10n["auto_collapse_after_session_jump"],
+                    desc: l10n["auto_collapse_after_session_jump_desc"],
+                    isOn: $autoCollapseAfterSessionJump,
+                    animation: .clickJumpCollapse
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Picker(l10n["completion_notification"], selection: $completionStyle) {
+                        Text(l10n["completion_style_expand"]).tag(AppState.CompletionStyle.expand.rawValue)
+                        Text(l10n["completion_style_glance"]).tag(AppState.CompletionStyle.glance.rawValue)
+                        Text(l10n["completion_style_off"]).tag(AppState.CompletionStyle.off.rawValue)
+                    }
+                    .onChange(of: completionStyle) { _, newValue in
+                        UserDefaults.standard.set(newValue, forKey: SettingsKey.completionNotificationStyle)
+                    }
+                    Text(l10n["completion_notification_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Picker(l10n["follow_up_reminders"], selection: $followUpReminderMinutes) {
+                        ForEach(FollowUpReminderController.intervalChoices, id: \.self) { minutes in
+                            Text(minutes == 0
+                                 ? l10n["follow_up_off"]
+                                 : String(format: l10n["follow_up_after_minutes"], minutes))
+                                .tag(minutes)
+                        }
+                    }
+                    .onChange(of: followUpReminderMinutes) { _, _ in
+                        appState?.followUps.settingsChanged()
+                    }
+                    Text(l10n["follow_up_reminders_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    let delay = NotchHoverInteraction.expandDelay(forSetting: hoverExpandDelay)
+                    HStack {
+                        Text(l10n["hover_expand_delay"])
+                        Spacer()
+                        Text(String(format: l10n["hover_expand_delay_value"], delay))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { NotchHoverInteraction.expandDelay(forSetting: hoverExpandDelay) },
+                            set: { hoverExpandDelay = NotchHoverInteraction.expandDelay(forSetting: $0) }
+                        ),
+                        in: NotchHoverInteraction.expandDelayRange,
+                        step: NotchHoverInteraction.expandDelayStep
+                    )
+                    .accessibilityLabel(Text(l10n["hover_expand_delay"]))
+                    .accessibilityValue(Text(String(format: l10n["hover_expand_delay_value"], delay)))
+                    Text(l10n["hover_expand_delay_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                BehaviorToggleRow(
+                    title: l10n["haptic_on_hover"],
+                    desc: l10n["haptic_on_hover_desc"],
+                    isOn: $hapticOnHover,
+                    animation: .hapticHover
+                )
+                if hapticOnHover {
+                    Picker(selection: $hapticIntensity) {
+                        Text(l10n["haptic_light"]).tag(1)
+                        Text(l10n["haptic_medium"]).tag(2)
+                        Text(l10n["haptic_strong"]).tag(3)
+                    } label: {
+                        EmptyView()
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.leading, 84)
+                }
+            }
+
+            Section(l10n["sessions"]) {
+                Picker(selection: $sessionTimeout) {
+                    Text(l10n["no_cleanup"]).tag(0)
+                    Text(l10n["10_minutes"]).tag(10)
+                    Text(l10n["30_minutes"]).tag(30)
+                    Text(l10n["1_hour"]).tag(60)
+                    Text(l10n["2_hours"]).tag(120)
+                } label: {
+                    Text(l10n["session_cleanup"])
+                    Text(l10n["session_cleanup_desc"])
+                }
+                Picker(selection: $rotationInterval) {
+                    Text(l10n["3_seconds"]).tag(3)
+                    Text(l10n["5_seconds"]).tag(5)
+                    Text(l10n["8_seconds"]).tag(8)
+                    Text(l10n["10_seconds"]).tag(10)
+                } label: {
+                    Text(l10n["rotation_interval"])
+                    Text(l10n["rotation_interval_desc"])
+                }
+                Picker(selection: $maxToolHistory) {
+                    Text("10").tag(10)
+                    Text("20").tag(20)
+                    Text("50").tag(50)
+                    Text("100").tag(100)
+                } label: {
+                    Text(l10n["tool_history_limit"])
+                    Text(l10n["tool_history_limit_desc"])
+                }
+                Picker(selection: pluginSessionModeBinding) {
+                    Text(l10n["plugin_session_mode_separate"]).tag("separate")
+                    Text(l10n["plugin_session_mode_merge"]).tag("merge")
+                    Text(l10n["plugin_session_mode_hide"]).tag("hide")
+                } label: {
+                    Text(l10n["plugin_session_mode"])
+                    Text(l10n["plugin_session_mode_desc"])
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Automation & Filtering Page
+
+private struct AutomationPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.autoApproveTools) private var autoApproveRaw: String = SettingsDefaults.autoApproveTools
+    @AppStorage(SettingsKey.autoApproveSources) private var autoApproveSources: String = SettingsDefaults.autoApproveSources
+    @AppStorage(SettingsKey.excludedHookCwdSubstrings) private var excludedHookCwdSubstrings: String = SettingsDefaults.excludedHookCwdSubstrings
+    @AppStorage(SettingsKey.claudeConfigDir) private var claudeConfigDir: String = SettingsDefaults.claudeConfigDir
+
+    private func autoApproveBinding(for name: String) -> Binding<Bool> {
+        Binding(
+            get: { autoApproveRaw.split(separator: ",").contains(Substring(name)) },
+            set: { isOn in
+                var set = Set(autoApproveRaw.split(separator: ",").map(String.init))
+                if isOn { set.insert(name) } else { set.remove(name) }
+                autoApproveRaw = set.sorted().joined(separator: ",")
+            }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section(l10n["auto_approve_tools"]) {
+                Text(l10n["auto_approve_tools_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(SettingsManager.allAutoApproveTools, id: \.name) { tool in
+                    Toggle(isOn: autoApproveBinding(for: tool.name)) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(tool.name)
+                                .font(.system(size: 12, design: .monospaced))
+                            Text(l10n["auto_approve_\(tool.name)"])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l10n["auto_approve_sources"])
+                        .font(.system(size: 12, weight: .medium))
+                    Text(l10n["auto_approve_sources_desc"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        l10n["auto_approve_sources_placeholder"],
+                        text: $autoApproveSources
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                }
+            }
+
+            Section(l10n["excluded_hook_cwd_title"]) {
+                Text(l10n["excluded_hook_cwd_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(l10n["excluded_hook_cwd_placeholder"], text: $excludedHookCwdSubstrings)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+            }
+
+            Section(l10n["claude_config_dir_title"]) {
+                Text(l10n["claude_config_dir_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(l10n["claude_config_dir_placeholder"], text: $claudeConfigDir)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                Text(String(format: l10n["claude_config_dir_resolved"],
+                            ClaudeConfigPaths.displayPath(ClaudeConfigPaths.configDir())))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text(l10n["extra_config_dirs_more_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Notifications (Push & Webhook) Page
+
+private struct NotificationsPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.webhookEnabled) private var webhookEnabled: Bool = SettingsDefaults.webhookEnabled
+    @AppStorage(SettingsKey.webhookURL) private var webhookURL: String = SettingsDefaults.webhookURL
+    @AppStorage(SettingsKey.webhookEventFilter) private var webhookEventFilter: String = SettingsDefaults.webhookEventFilter
+
+    var body: some View {
+        Form {
+            PushNotificationsSection()
+
+            Section(l10n["webhook_title"]) {
+                Text(l10n["webhook_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle(l10n["webhook_enable"], isOn: $webhookEnabled)
+                if webhookEnabled {
+                    TextField(l10n["webhook_url_placeholder"], text: $webhookURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .autocorrectionDisabled(true)
+                    TextField(l10n["webhook_filter_placeholder"], text: $webhookEventFilter)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .autocorrectionDisabled(true)
+                    Text(l10n["webhook_filter_hint"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Hooks Page
+
+private struct HooksPage: View {
+    var appState: AppState?
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var socketHealth = HookSocketHealth.shared
+    @State private var cliStatuses: [String: Bool] = [:]
+    @State private var detectedSources: Set<String> = []
+    @State private var hookConfigurations: [String: ConfigInstaller.HookConfigurationHealth] = [:]
+    @State private var hookRuntimeReady = false
+    @State private var statusMessage = ""
+    @State private var statusIsError = false
+    @State private var refreshKey = 0
+    @State private var customName = ""
+    @State private var customSource = ""
+    @State private var customConfigPath = ""
+    @State private var customConfigKey = "hooks"
+    @State private var customFormat: HookFormat = .claude
+    @State private var extraDirStatuses: [ExtraConfigDirStatus] = []
+    @State private var newExtraDirCLI: ConfigDirCLI = .claude
+    @State private var newExtraDirPath = ""
+    @State private var extraDirMessage = ""
+    @State private var extraDirMessageIsError = false
+    @State private var healthReport: HookHealthReport?
+    @State private var legacy = LegacyCodeIslandMigration.Detection()
+    @State private var importLegacyPreferences = !UserDefaults.standard.bool(forKey: LegacyCodeIslandMigration.didOfferKey)
+    @State private var switchLegacyHooks = true
+    @State private var legacyMessage = ""
+
+    /// Tools a switch from the legacy app would act on: not the ones turned off here.
+    private var switchableLegacySources: [String] {
+        legacy.hookSources.filter { ConfigInstaller.isEnabled(source: $0) }
+    }
+
+    /// The card only offers the import when there is something to bring over,
+    /// so a checkbox it never showed counts as unchecked.
+    private var shouldImportLegacyPreferences: Bool {
+        legacy.hasPreferences && importLegacyPreferences
+    }
+
+    private func applyMigration() {
+        // Only what the card named: tools an import brings in are offered next.
+        let listed = switchableLegacySources
+        if shouldImportLegacyPreferences { LegacyCodeIslandMigration.importPreferencesAndReload() }
+        var failed: [String] = []
+        if switchLegacyHooks {
+            failed = LegacyCodeIslandMigration.switchToEave(sources: listed)
+        }
+        UserDefaults.standard.set(true, forKey: LegacyCodeIslandMigration.didOfferKey)
+        // A second Apply must not overwrite settings changed since this one.
+        importLegacyPreferences = false
+        legacyMessage = failed.isEmpty
+            ? l10n["legacy_migration_done"]
+            : String(format: l10n["legacy_migration_failed"], failed.joined(separator: ", "))
+        refreshCLIStatuses()
+        refreshKey += 1
+    }
+
+    private func refreshCLIStatuses() {
+        let sources = ConfigInstaller.allCLIs.map(\.source) + ["opencode", "mimo", "aiwork", "aiwork-cli"]
+        detectedSources = Set(sources.filter { ConfigInstaller.cliExists(source: $0) })
+        for source in sources {
+            let installed = ConfigInstaller.isInstalled(source: source)
+            cliStatuses[source] = installed
+            guard detectedSources.contains(source), source != "aiwork", source != "aiwork-cli" else { continue }
+            hookConfigurations[source] = ConfigInstaller.hookConfigurationHealth(source: source, installed: installed)
+        }
+        hookRuntimeReady = ConfigInstaller.hookRuntimeReady
+        extraDirStatuses = ConfigInstaller.extraConfigDirStatuses()
+        healthReport = HookHealthInspector.inspect(l10n: l10n)
+        legacy = LegacyCodeIslandMigration.detect()
+    }
+
+    private func runHealthFixOne(_ kind: HookHealthCheckItem.Kind) {
+        guard let current = healthReport else { return }
+        let ok = HookHealthInspector.fix(kind, report: current)
+        refreshCLIStatuses()
+        refreshKey += 1
+        statusMessage = ok ? l10n["hook_health_fix_done"] : l10n["hook_health_fix_partial"]
+        statusIsError = !ok
+    }
+
+    private func runHealthFixAll() {
+        guard let current = healthReport else { return }
+        let fixed = HookHealthInspector.fixAll(report: current)
+        refreshCLIStatuses()
+        refreshKey += 1
+        statusMessage = String(format: l10n["hook_health_fix_all_done"], fixed)
+        statusIsError = false
+    }
+
+    // MARK: Extra config directories
+
+    private func addExtraConfigDir() {
+        let cli = newExtraDirCLI
+        switch ConfigInstaller.addExtraConfigDir(cli: cli, rawPath: newExtraDirPath) {
+        case .failure(let error):
+            extraDirMessage = ExtraConfigDirText.error(error, cli: cli, l10n: l10n)
+            extraDirMessageIsError = true
+        case .success(let added):
+            extraDirMessage = ExtraConfigDirText.added(added.dir, outcome: added.outcome, l10n: l10n)
+            extraDirMessageIsError = added.outcome == .failed
+            newExtraDirPath = ""
+            // Its session store joins the discovery watcher, and sessions
+            // already running under it show up without waiting for a hook.
+            appState?.restartProjectsWatcher()
+        }
+        refreshCLIStatuses()
+    }
+
+    private func removeExtraConfigDir(_ status: ExtraConfigDirStatus) {
+        if let removed = ConfigInstaller.removeExtraConfigDir(id: status.id) {
+            extraDirMessage = String(format: l10n["extra_config_dirs_removed"], ClaudeConfigPaths.displayPath(removed.path))
+            extraDirMessageIsError = false
+            appState?.restartProjectsWatcher()
+        }
+        refreshCLIStatuses()
+    }
+
+    private func setExtraConfigDir(_ status: ExtraConfigDirStatus, enabled: Bool) {
+        if let outcome = ConfigInstaller.setExtraConfigDirEnabled(id: status.id, enabled: enabled),
+           outcome == .failed {
+            extraDirMessage = String(format: l10n["extra_config_dirs_write_failed"], status.displayConfigPath)
+            extraDirMessageIsError = true
+        }
+        appState?.restartProjectsWatcher()
+        refreshCLIStatuses()
+    }
+
+    /// Config dirs are dot-directories, so the panel shows hidden files.
+    private func chooseExtraConfigDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        panel.message = String(format: l10n["extra_config_dirs_panel_message"], newExtraDirCLI.displayName)
+        panel.prompt = l10n["extra_config_dirs_choose_prompt"]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        newExtraDirPath = ClaudeConfigPaths.displayPath(url.path)
+    }
+
+    private func applySourceToggle(source: String, enabled: Bool) {
+        if source == "aiwork" || source == "aiwork-cli" {
+            if enabled {
+                appState?.startAiWorkWatcher()
+            } else {
+                appState?.removeAiWorkSessions(source: source)
+                if !ConfigInstaller.isAnyAiWorkMonitoringEnabled() {
+                    appState?.stopAiWorkWatcher()
+                } else {
+                    appState?.pruneDisabledAiWorkSessions()
+                }
+            }
+        }
+        refreshCLIStatuses()
+    }
+
+    private func repairHooks(for source: String) {
+        guard ConfigInstaller.isEnabled(source: source) else { return }
+        let installed = ConfigInstaller.repairPrimaryHooks(source: source)
+        refreshCLIStatuses()
+        statusIsError = !installed || hookConfigurations[source] != .configured || !hookRuntimeReady
+        statusMessage = l10n[statusIsError ? "install_failed" : "hooks_installed"]
+    }
+
+    var body: some View {
+        Form {
+            if !switchableLegacySources.isEmpty || !legacyMessage.isEmpty {
+                Section {
+                    if !switchableLegacySources.isEmpty {
+                        LegacyMigrationCard(
+                            toolNames: switchableLegacySources.map { source in
+                                ConfigInstaller.allCLIs.first { $0.source == source }?.name ?? source
+                            },
+                            showsImport: legacy.hasPreferences,
+                            importPreferences: $importLegacyPreferences,
+                            switchHooks: $switchLegacyHooks
+                        )
+                        Button(l10n["legacy_migration_apply"], action: applyMigration)
+                            .disabled(!shouldImportLegacyPreferences && !switchLegacyHooks)
+                    }
+                    if !legacyMessage.isEmpty {
+                        Text(legacyMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section(l10n["hook_health_section"]) {
+                if let report = healthReport {
+                    HookHealthCardView(
+                        report: report,
+                        onRefresh: {
+                            refreshCLIStatuses()
+                            refreshKey += 1
+                        },
+                        onFixOne: { runHealthFixOne($0) },
+                        onFixAll: { runHealthFixAll() }
+                    )
+                }
+            }
+            Section(l10n["hook_health"]) {
+                if let problem = socketHealth.problem {
+                    HookSocketProblemRow(problem: problem) {
+                        socketHealth.retryIfDown()
+                        refreshCLIStatuses()
+                    }
+                } else {
+                    LabeledContent(l10n["hook_listener"], value: l10n[socketHealth.isListening ? "hook_listening" : "hook_not_started"])
+                }
+                LabeledContent(l10n["hook_runtime"]) {
+                    if hookRuntimeReady {
+                        Text(l10n["hook_runtime_ready"])
+                    } else {
+                        HStack {
+                            Text(l10n["hook_runtime_unavailable"])
+                                .foregroundStyle(.secondary)
+                            Button(l10n["hook_repair"]) {
+                                ConfigInstaller.repairHookRuntime()
+                                refreshCLIStatuses()
+                            }
+                        }
+                    }
+                }
+                Button(l10n["hook_check_again"], action: refreshCLIStatuses)
+            }
+            Section(l10n["cli_status"]) {
+                ForEach(ConfigInstaller.allCLIs, id: \.source) { cli in
+                    let installed = cliStatuses[cli.source] ?? false
+                    let exists = detectedSources.contains(cli.source)
+                    CLIStatusRow(
+                        name: cli.name,
+                        source: cli.source,
+                        configPath: cli.displayConfigPath,
+                        fullPath: cli.fullPath,
+                        installed: installed,
+                        exists: exists,
+                        hookConfiguration: hookConfigurations[cli.source],
+                        appState: appState,
+                        onRepair: { repairHooks(for: cli.source) },
+                        onToggle: { enabled in applySourceToggle(source: cli.source, enabled: enabled) }
+                    )
+                    .id("\(cli.source)-\(refreshKey)")
+                    // Extra config roots of this CLI, each with its own status.
+                    ForEach(extraDirStatuses.filter { $0.dir.cli.source == cli.source }) { status in
+                        ExtraConfigDirRow(
+                            status: status,
+                            onToggle: { setExtraConfigDir(status, enabled: $0) },
+                            onRemove: { removeExtraConfigDir(status) }
+                        )
+                    }
+                }
+                // OpenCode (plugin-based, not hooks)
+                let ocInstalled = cliStatuses["opencode"] ?? false
+                let ocExists = detectedSources.contains("opencode")
+                CLIStatusRow(
+                    name: "OpenCode",
+                    source: "opencode",
+                    configPath: "~/.config/opencode/config.json",
+                    fullPath: NSHomeDirectory() + "/.config/opencode/config.json",
+                    installed: ocInstalled,
+                    exists: ocExists,
+                    hookConfiguration: hookConfigurations["opencode"],
+                    appState: appState,
+                    onRepair: { repairHooks(for: "opencode") },
+                    onToggle: { enabled in applySourceToggle(source: "opencode", enabled: enabled) }
+                )
+                .id("opencode-\(refreshKey)")
+
+                // MiMo Code CLI + Xiaomi MiMo desktop (one plugin, auto-loaded)
+                let mimoInstalled = cliStatuses["mimo"] ?? false
+                let mimoExists = detectedSources.contains("mimo")
+                CLIStatusRow(
+                    name: "MiMo Code / Xiaomi MiMo",
+                    source: "mimo",
+                    configPath: "~/.config/mimocode/plugins/\(AppIdentity.slug).js",
+                    fullPath: ConfigInstaller.mimoPluginPath(),
+                    installed: mimoInstalled,
+                    exists: mimoExists,
+                    hookConfiguration: hookConfigurations["mimo"],
+                    appState: appState,
+                    onRepair: { repairHooks(for: "mimo") },
+                    onToggle: { enabled in applySourceToggle(source: "mimo", enabled: enabled) }
+                )
+                .id("mimo-\(refreshKey)")
+
+                // AiWork GUI + CLI/TUI (Agentix daemon watch — no hooks)
+                let dtInstalled = cliStatuses["aiwork"] ?? false
+                let dtExists = detectedSources.contains("aiwork")
+                CLIStatusRow(
+                    name: "AiWork",
+                    source: "aiwork",
+                    configPath: ConfigInstaller.aiworkDisplayConfigPath,
+                    fullPath: ConfigInstaller.aiworkFullConfigPath,
+                    installed: dtInstalled,
+                    exists: dtExists,
+                    onToggle: { enabled in applySourceToggle(source: "aiwork", enabled: enabled) }
+                )
+                .id("aiwork-\(refreshKey)")
+
+                let dtCliInstalled = cliStatuses["aiwork-cli"] ?? false
+                let dtCliExists = detectedSources.contains("aiwork-cli")
+                CLIStatusRow(
+                    name: "AiWork CLI",
+                    source: "aiwork-cli",
+                    configPath: ConfigInstaller.aiworkCliDisplayConfigPath,
+                    fullPath: ConfigInstaller.aiworkFullConfigPath,
+                    installed: dtCliInstalled,
+                    exists: dtCliExists,
+                    onToggle: { enabled in applySourceToggle(source: "aiwork-cli", enabled: enabled) }
+                )
+                .id("aiwork-cli-\(refreshKey)")
+            }
+
+            ClaudeDesktopCoworkSection(appState: appState)
+
+            Section(l10n["extra_config_dirs_title"]) {
+                Text(l10n["extra_config_dirs_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Picker("", selection: $newExtraDirCLI) {
+                        ForEach(ConfigDirCLI.allCases, id: \.self) { cli in
+                            Text(cli.displayName).tag(cli)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    // Prompt inside the field: a Form row would otherwise render
+                    // the title as a label and squeeze the field between it and
+                    // the buttons.
+                    TextField(
+                        "",
+                        text: $newExtraDirPath,
+                        prompt: Text(String(format: l10n["extra_config_dirs_placeholder"], newExtraDirCLI.environmentKey))
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .autocorrectionDisabled(true)
+                    .onSubmit(addExtraConfigDir)
+                    Button(l10n["extra_config_dirs_choose"], action: chooseExtraConfigDir)
+                    Button(l10n["extra_config_dirs_add"], action: addExtraConfigDir)
+                        .disabled(newExtraDirPath.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if !extraDirMessage.isEmpty {
+                    HStack(alignment: .top, spacing: 4) {
+                        Image(systemName: extraDirMessageIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(extraDirMessageIsError ? .red : .green)
+                        Text(extraDirMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            Section("Custom CLIs") {
+                let customItems = ConfigInstaller.customCLIConfigs()
+                if customItems.isEmpty {
+                    Text("No custom CLI configured")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(customItems) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name)
+                                Text("\(item.source) · \(item.configPath)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                _ = ConfigInstaller.setEnabled(source: item.source, enabled: false)
+                                _ = ConfigInstaller.removeCustomCLI(source: item.source)
+                                refreshCLIStatuses()
+                                refreshKey += 1
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+
+                TextField("Name (e.g. MyTool)", text: $customName)
+                TextField("Source (e.g. mytool)", text: $customSource)
+                TextField("Config path (e.g. .mytool/settings.json)", text: $customConfigPath)
+                TextField("Config key", text: $customConfigKey)
+                Picker("Template", selection: $customFormat) {
+                    Text("Claude").tag(HookFormat.claude)
+                    Text("Codex/Gemini").tag(HookFormat.nested)
+                    Text("Cursor").tag(HookFormat.flat)
+                    Text("Copilot").tag(HookFormat.copilot)
+                }
+
+                Button("Add Custom CLI") {
+                    let result = ConfigInstaller.addCustomCLI(
+                        name: customName,
+                        source: customSource,
+                        configPath: customConfigPath,
+                        format: customFormat,
+                        configKey: customConfigKey
+                    )
+                    statusMessage = result.message
+                    statusIsError = !result.ok
+                    guard result.ok else { return }
+
+                    let normalizedSource = customSource
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased()
+                    _ = ConfigInstaller.setEnabled(source: normalizedSource, enabled: true)
+                    customName = ""
+                    customSource = ""
+                    customConfigPath = ""
+                    customConfigKey = "hooks"
+                    customFormat = .claude
+                    refreshCLIStatuses()
+                    refreshKey += 1
+                }
+            }
+
+            Section(l10n["management"]) {
+                HStack(spacing: 8) {
+                    Button {
+                        // Reinstall all enabled/untouched detected CLIs while strictly
+                        // respecting tools the user manually turned off (.uninstalled).
+                        for cli in ConfigInstaller.allCLIs where ConfigInstaller.cliExists(source: cli.source) {
+                            if ConfigInstaller.hookIntent(for: cli.source) == .untouched {
+                                ConfigInstaller.setHookIntent(.installed, for: cli.source)
+                            }
+                        }
+                        for source in ["opencode", "mimo", "aiwork", "aiwork-cli"] where ConfigInstaller.cliExists(source: source) {
+                            if ConfigInstaller.hookIntent(for: source) == .untouched {
+                                ConfigInstaller.setHookIntent(.installed, for: source)
+                            }
+                        }
+                        if ConfigInstaller.install() {
+                            // Started only after install succeeds — otherwise a failed
+                            // install left the watcher running while the button
+                            // reported failure.
+                            if ConfigInstaller.isAnyAiWorkMonitoringEnabled() {
+                                appState?.startAiWorkWatcher()
+                            }
+                            refreshCLIStatuses()
+                            refreshKey += 1
+                            statusMessage = l10n["hooks_installed"]
+                            statusIsError = false
+                        } else {
+                            statusMessage = l10n["install_failed"]
+                            statusIsError = true
+                        }
+                    } label: {
+                        Text(l10n["reinstall"])
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button(role: .destructive) {
+                        // Persist explicit .uninstalled intent for all CLIs before uninstalling
+                        for cli in ConfigInstaller.allCLIs {
+                            ConfigInstaller.setHookIntent(.uninstalled, for: cli.source)
+                        }
+                        for source in ["opencode", "mimo", "aiwork", "aiwork-cli"] {
+                            ConfigInstaller.setHookIntent(.uninstalled, for: source)
+                        }
+                        appState?.stopAiWorkWatcher()
+                        ConfigInstaller.uninstall()
+                        refreshCLIStatuses()
+                        refreshKey += 1
+                        statusMessage = l10n["hooks_uninstalled"]
+                        statusIsError = false
+                    } label: {
+                        Text(l10n["uninstall"])
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                }
+
+                if !statusMessage.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: statusIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(statusIsError ? .red : .green)
+                        Text(statusMessage)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { refreshCLIStatuses() }
+    }
+}
+
+/// One extra config root, listed under its CLI in "CLI status": where it is,
+/// whether its hooks are in, and — when they cannot be — why.
+private struct ExtraConfigDirRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    let status: ExtraConfigDirStatus
+    let onToggle: (Bool) -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .frame(width: 20)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ClaudeConfigPaths.displayPath(status.dir.path))
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(status.dir.path)
+                detail
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { status.dir.enabled }, set: onToggle))
+                .labelsHidden()
+                // The primary under another spelling: nothing to switch here.
+                .disabled(!status.sourceEnabled || status.sameAsPrimary)
+            Button(role: .destructive, action: onRemove) {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help(l10n["extra_config_dirs_remove_help"])
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if let problem = ExtraConfigDirText.statusProblem(status, l10n: l10n) {
+            HStack(alignment: .top, spacing: 3) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(problem)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.system(size: 11))
+        } else if let note = ExtraConfigDirText.statusNote(status, l10n: l10n) {
+            Text(note)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        } else {
+            HStack(spacing: 2) {
+                Text(status.displayConfigPath)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: status.fullConfigPath)])
+                } label: {
+                    Image(systemName: "arrow.right.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.blue)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// User-facing wording for extra config roots. Every state that leaves a root
+/// without hooks says why — never a bare "skipped".
+enum ExtraConfigDirText {
+    static func inspection(_ inspection: ConfigDirInspection, cli: ConfigDirCLI, l10n: L10n) -> String? {
+        switch inspection {
+        case .ready:
+            return nil
+        case .missing:
+            return l10n["extra_dir_missing"]
+        case .notADirectory:
+            return l10n["extra_dir_not_directory"]
+        case .unrecognized:
+            return String(format: l10n["extra_dir_unrecognized"], cli.displayName, cli.environmentKey)
+        case .belongsTo(let other):
+            return String(format: l10n["extra_dir_belongs_to"], other.displayName, cli.displayName)
+        }
+    }
+
+    static func error(_ error: ExtraConfigDirError, cli: ConfigDirCLI, l10n: L10n) -> String {
+        switch error {
+        case .invalidPath:
+            return l10n["extra_dir_invalid_path"]
+        case .isPrimary:
+            return String(format: l10n["extra_dir_is_primary"], cli.displayName)
+        case .isHomeDirectory:
+            return String(format: l10n["extra_dir_is_home"], cli.environmentKey)
+        case .containsPrimary(let primary):
+            return String(
+                format: l10n["extra_dir_contains_primary"],
+                cli.displayName, ClaudeConfigPaths.displayPath(primary)
+            )
+        case .duplicate:
+            return l10n["extra_dir_duplicate"]
+        case .unusable(let inspection):
+            return self.inspection(inspection, cli: cli, l10n: l10n) ?? l10n["extra_dir_invalid_path"]
+        }
+    }
+
+    static func added(_ dir: ExtraConfigDir, outcome: ExtraConfigDirInstallOutcome, l10n: L10n) -> String {
+        let path = ClaudeConfigPaths.displayPath(dir.path)
+        switch outcome {
+        case .installed:
+            return String(format: l10n["extra_config_dirs_added"], path)
+        case .sourceDisabled:
+            return String(format: l10n["extra_config_dirs_added_source_off"], path, dir.cli.displayName)
+        case .skipped(let inspection):
+            let reason = self.inspection(inspection, cli: dir.cli, l10n: l10n) ?? ""
+            return String(format: l10n["extra_config_dirs_added_skipped"], path, reason)
+        case .shared(let owner):
+            let file = ConfigInstaller.extraConfigDirCLI(for: dir)?.configPath ?? ""
+            return String(
+                format: l10n["extra_config_dirs_added_shared"],
+                path, file, ClaudeConfigPaths.displayPath(owner)
+            )
+        case .failed:
+            let configPath = ConfigInstaller.extraConfigDirCLI(for: dir)?.displayConfigPath ?? path
+            return String(format: l10n["extra_config_dirs_write_failed"], configPath)
+        }
+    }
+
+    /// Why a registered root has no hooks right now, if something is wrong.
+    static func statusProblem(_ status: ExtraConfigDirStatus, l10n: L10n) -> String? {
+        guard status.sourceEnabled, status.dir.enabled, !status.sameAsPrimary else { return nil }
+        if let reason = inspection(status.inspection, cli: status.dir.cli, l10n: l10n) {
+            return String(format: l10n["extra_dir_hooks_skipped"], reason)
+        }
+        return nil
+    }
+
+    /// Neutral state line (same as the main dir, paused, CLI off, hooks file
+    /// shared with another root, not installed yet); nil when the hooks are
+    /// in and the row shows the config file instead.
+    static func statusNote(_ status: ExtraConfigDirStatus, l10n: L10n) -> String? {
+        // Not an account of its own — it is the primary under another spelling.
+        if status.sameAsPrimary {
+            return String(format: l10n["extra_dir_same_as_primary"], status.dir.cli.displayName)
+        }
+        if !status.sourceEnabled {
+            return String(format: l10n["extra_dir_source_off"], status.dir.cli.displayName)
+        }
+        if !status.dir.enabled { return l10n["extra_dir_paused"] }
+        if let owner = status.sharedHooksWith {
+            let file = String(status.fullConfigPath.dropFirst(status.dir.path.count + 1))
+            return String(format: l10n["extra_dir_shared_hooks"], file, ClaudeConfigPaths.displayPath(owner))
+        }
+        if !status.hooksInstalled { return l10n["not_installed"] }
+        return nil
+    }
+}
+
+private struct CLIStatusRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    let name: String
+    let source: String
+    let configPath: String
+    let fullPath: String
+    let installed: Bool
+    let exists: Bool
+    let hookConfiguration: ConfigInstaller.HookConfigurationHealth?
+    var appState: AppState?
+    let onRepair: (() -> Void)?
+    var onToggle: ((Bool) -> Void)?
+
+    @State private var enabled: Bool
+
+    init(name: String, source: String, configPath: String, fullPath: String,
+         installed: Bool, exists: Bool,
+         hookConfiguration: ConfigInstaller.HookConfigurationHealth? = nil,
+         appState: AppState? = nil, onRepair: (() -> Void)? = nil,
+         onToggle: ((Bool) -> Void)? = nil) {
+        self.name = name
+        self.source = source
+        self.configPath = configPath
+        self.fullPath = fullPath
+        self.installed = installed
+        self.exists = exists
+        self.hookConfiguration = hookConfiguration
+        self.appState = appState
+        self.onRepair = onRepair
+        self.onToggle = onToggle
+        _enabled = State(initialValue: ConfigInstaller.isEnabled(source: source))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if let icon = cliIcon(source: source, size: 20) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 20, height: 20)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name)
+                    if !exists {
+                        Text(l10n["not_detected"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    } else if !enabled && ConfigInstaller.hookIntent(for: source) == .uninstalled {
+                        Text(l10n["hook_intent_disabled_by_user"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    } else if installed || hookConfiguration == .partial {
+                        HStack(spacing: 2) {
+                            Text(configPath)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fullPath)])
+                            } label: {
+                                Image(systemName: "arrow.right.circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.blue)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if exists, enabled, let hookConfiguration {
+                        Text(l10n[hookConfiguration.labelKey])
+                            .font(.caption)
+                            .foregroundStyle(hookConfiguration == .configured ? Color.secondary : Color.orange)
+                        if let appState {
+                            if let received = appState.lastLocalHookBySource[source] {
+                                Text("\(l10n["hook_last_received"]) \(received.formatted(date: .abbreviated, time: .standard))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if hookConfiguration == .configured {
+                                Text(l10n["hook_no_events"])
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Spacer()
+                if exists, enabled, let hookConfiguration, hookConfiguration != .configured, let onRepair {
+                    Button(l10n[hookConfiguration == .partial ? "hook_install_missing" : "hook_repair"], action: onRepair)
+                }
+                if exists {
+                    Toggle("", isOn: $enabled)
+                        .labelsHidden()
+                        .onChange(of: enabled) { _, newValue in
+                            ConfigInstaller.setEnabled(source: source, enabled: newValue)
+                            onToggle?(newValue)
+                        }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Appearance Page
+
+/// Card text sizes offered in Settings. The panel keeps a fixed width
+/// (≤ 620pt) and each card header stays on one row, so the range stops at
+/// 16pt rather than growing without bound.
+enum ContentFontSize {
+    static let choices = Array(10...16)
+}
+
+private struct AppearancePage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.maxVisibleSessions) private var maxVisibleSessions = SettingsDefaults.maxVisibleSessions
+    @AppStorage(SettingsKey.sessionListDensity) private var sessionListDensityRaw = SettingsDefaults.sessionListDensity
+    @AppStorage(SettingsKey.contentFontSize) private var contentFontSize = SettingsDefaults.contentFontSize
+    @AppStorage(SettingsKey.aiMessageLines) private var aiMessageLines = SettingsDefaults.aiMessageLines
+    @AppStorage(SettingsKey.showAgentDetails) private var showAgentDetails = SettingsDefaults.showAgentDetails
+    @AppStorage(SettingsKey.showToolStatus) private var showToolStatus = SettingsDefaults.showToolStatus
+    @AppStorage(SettingsKey.showGitBranch) private var showGitBranch = SettingsDefaults.showGitBranch
+    @AppStorage(SettingsKey.showTaskProgress) private var showTaskProgress = SettingsDefaults.showTaskProgress
+    @AppStorage(SettingsKey.showSessionRecap) private var showSessionRecap = SettingsDefaults.showSessionRecap
+    @AppStorage(SettingsKey.showModelLabel) private var showModelLabel = SettingsDefaults.showModelLabel
+    @AppStorage(SettingsKey.showProjectName) private var showProjectName = SettingsDefaults.showProjectName
+    @AppStorage(SettingsKey.showUsageStats) private var showUsageStats = SettingsDefaults.showUsageStats
+    @AppStorage(SettingsKey.showClaudeQuota) private var showClaudeQuota = SettingsDefaults.showClaudeQuota
+    @AppStorage(SettingsKey.claudeQuotaChip) private var claudeQuotaChip = SettingsDefaults.claudeQuotaChip
+    @AppStorage(SettingsKey.quotaAlertsEnabled) private var quotaAlertsEnabled = SettingsDefaults.quotaAlertsEnabled
+    @AppStorage(SettingsKey.collapsedWidthScale) private var collapsedWidthScale = SettingsDefaults.collapsedWidthScale
+    @AppStorage(SettingsKey.notchHeightMode) private var notchHeightModeRaw = SettingsDefaults.notchHeightMode
+    @AppStorage(SettingsKey.customNotchHeight) private var customNotchHeight = SettingsDefaults.customNotchHeight
+    @AppStorage(SettingsKey.notchAnimationSpeed) private var notchAnimationSpeed = SettingsDefaults.notchAnimationSpeed
+    @AppStorage(SettingsKey.islandSurfaceStyle) private var islandSurfaceStyle = SettingsDefaults.islandSurfaceStyle
+    @AppStorage(SettingsKey.floatingPillOnExternalDisplay) private var floatingPillOnExternalDisplay = SettingsDefaults.floatingPillOnExternalDisplay
+    @AppStorage(SettingsKey.ambientGlowEnabled) private var ambientGlowEnabled = SettingsDefaults.ambientGlowEnabled
+
+    private var notchHeightMode: Binding<NotchHeightMode> {
+        Binding(
+            get: { NotchHeightMode(rawValue: notchHeightModeRaw) ?? .matchNotch },
+            set: { notchHeightModeRaw = $0.rawValue }
+        )
+    }
+
+    private var sessionListDensityBinding: Binding<SessionListDensity> {
+        Binding(
+            get: { SessionListDensity(storedValue: sessionListDensityRaw) },
+            set: { sessionListDensityRaw = $0.rawValue }
+        )
+    }
+
+    private var notchAnimationSpeedBinding: Binding<Double> {
+        Binding(
+            get: { NotchAnimationSpeed.clamped(notchAnimationSpeed) },
+            set: { notchAnimationSpeed = NotchAnimationSpeed.clamped($0) }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section(l10n["preview"]) {
+                AppearancePreview(
+                    fontSize: contentFontSize,
+                    lineLimit: aiMessageLines,
+                    showDetails: showAgentDetails,
+                    density: sessionListDensityBinding.wrappedValue,
+                    showProjectName: showProjectName,
+                    showGitBranch: showGitBranch,
+                    showTaskProgress: showTaskProgress,
+                    showSessionRecap: showSessionRecap,
+                    showModelLabel: showModelLabel
+                )
+            }
+
+            Section(l10n["panel"]) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(l10n["notch_animation_speed"])
+                        Spacer()
+                        Text("\(notchAnimationSpeedBinding.wrappedValue, specifier: "%.1f")×")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: notchAnimationSpeedBinding,
+                        in: NotchAnimationSpeed.minimum...NotchAnimationSpeed.maximum,
+                        step: NotchAnimationSpeed.step
+                    )
+                    .accessibilityLabel(Text(l10n["notch_animation_speed"]))
+                    .accessibilityValue(Text("\(notchAnimationSpeedBinding.wrappedValue, specifier: "%.1f")×"))
+                    Text(l10n["notch_animation_speed_desc"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Picker(selection: $maxVisibleSessions) {
+                    Text("3").tag(3)
+                    Text("5").tag(5)
+                    Text("8").tag(8)
+                    Text("10").tag(10)
+                    Text(l10n["unlimited"]).tag(99)
+                } label: {
+                    Text(l10n["max_visible_sessions"])
+                    // Compact scrolls by height, not by count.
+                    Text(l10n[sessionListDensityBinding.wrappedValue == .compact
+                        ? "max_visible_sessions_desc_compact" : "max_visible_sessions_desc"])
+                }
+                Picker(selection: sessionListDensityBinding) {
+                    ForEach(SessionListDensity.allCases, id: \.self) { density in
+                        Text(l10n[density.titleKey]).tag(density)
+                    }
+                } label: {
+                    Text(l10n["session_list_density"])
+                    Text(l10n["session_list_density_desc"])
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(l10n["collapsed_width_scale"])
+                        Spacer()
+                        Text("\(collapsedWidthScale)%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: Binding(
+                        get: { Double(collapsedWidthScale) },
+                        set: { collapsedWidthScale = Int($0) }
+                    ), in: Double(NotchWidthScale.min)...Double(NotchWidthScale.max), step: Double(NotchWidthScale.step))
+                    Text(l10n["collapsed_width_scale_desc"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(selection: notchHeightMode) {
+                        Text(l10n["notch_height_match_notch"]).tag(NotchHeightMode.matchNotch)
+                        Text(l10n["notch_height_match_menubar"]).tag(NotchHeightMode.matchMenuBar)
+                        Text(l10n["notch_height_custom"]).tag(NotchHeightMode.custom)
+                    } label: {
+                        Text(l10n["notch_height_mode"])
+                        Text(l10n["notch_height_mode_desc"])
+                    }
+
+                    if notchHeightMode.wrappedValue == .custom {
+                        HStack {
+                            Text(l10n["custom_notch_height"])
+                            Spacer()
+                            Text("\(Int(customNotchHeight.rounded()))pt")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $customNotchHeight, in: 15...60, step: 1)
+                    }
+                }
+                Picker(l10n["island_surface_style"], selection: $islandSurfaceStyle) {
+                    Text(l10n["surface_style_black"]).tag(IslandSurfaceStyle.pureBlack.rawValue)
+                    Text(l10n["surface_style_glass"]).tag(IslandSurfaceStyle.frostedGlass.rawValue)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["floating_pill_external"], isOn: $floatingPillOnExternalDisplay)
+                    Text(l10n["floating_pill_external_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["ambient_glow_enabled"], isOn: $ambientGlowEnabled)
+                    Text(l10n["ambient_glow_enabled_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Section(l10n["content"]) {
+                Picker(l10n["content_font_size"], selection: $contentFontSize) {
+                    ForEach(ContentFontSize.choices, id: \.self) { size in
+                        Text(size == SettingsDefaults.contentFontSize ? l10n["11pt_default"] : "\(size)pt")
+                            .tag(size)
+                    }
+                }
+                Picker(selection: $aiMessageLines) {
+                    Text(l10n["1_line_default"]).tag(1)
+                    Text(l10n["2_lines"]).tag(2)
+                    Text(l10n["3_lines"]).tag(3)
+                    Text(l10n["5_lines"]).tag(5)
+                    Text(l10n["unlimited"]).tag(0)
+                } label: {
+                    Text(l10n["ai_reply_lines"])
+                    Text(l10n["ai_reply_lines_desc"])
+                }
+                Toggle(l10n["show_agent_details"], isOn: $showAgentDetails)
+                Toggle(l10n["show_tool_status"], isOn: $showToolStatus)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_project_name"], isOn: $showProjectName)
+                    Text(l10n["show_project_name_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_git_branch"], isOn: $showGitBranch)
+                    Text(l10n["show_git_branch_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_task_progress"], isOn: $showTaskProgress)
+                    Text(l10n["show_task_progress_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_session_recap"], isOn: $showSessionRecap)
+                    Text(l10n["show_session_recap_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_model_label"], isOn: $showModelLabel)
+                    Text(l10n["show_model_label_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_usage_stats"], isOn: $showUsageStats)
+                    Text(l10n["show_usage_stats_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["show_claude_quota"], isOn: $showClaudeQuota)
+                    Text(l10n["show_claude_quota_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                Picker(l10n["claude_quota_chip"], selection: $claudeQuotaChip) {
+                    Text(l10n["quota_chip_off"]).tag(ClaudeQuotaChipMode.off.rawValue)
+                    Text(l10n["quota_chip_auto"]).tag(ClaudeQuotaChipMode.auto.rawValue)
+                    Text(l10n["quota_chip_session"]).tag(ClaudeQuotaChipMode.session.rawValue)
+                    Text(l10n["quota_chip_weekly"]).tag(ClaudeQuotaChipMode.weeklyAll.rawValue)
+                    Text(l10n["quota_chip_weekly_model"]).tag(ClaudeQuotaChipMode.weeklyScoped.rawValue)
+                }
+                .disabled(!showClaudeQuota)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["quota_alerts_enable"], isOn: $quotaAlertsEnabled)
+                    Text(l10n["quota_alerts_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Live sample using the same body, branch, status and reply styles as the panel.
+private struct AppearancePreview: View {
+    let fontSize: Int
+    let lineLimit: Int
+    let showDetails: Bool
+    let density: SessionListDensity
+    let showProjectName: Bool
+    let showGitBranch: Bool
+    let showTaskProgress: Bool
+    let showSessionRecap: Bool
+    let showModelLabel: Bool
+    @AppStorage(SettingsKey.showToolStatus) private var showToolStatus = SettingsDefaults.showToolStatus
+    @AppStorage(SettingsKey.collapsedWidthScale) private var collapsedWidthScale = SettingsDefaults.collapsedWidthScale
+    @AppStorage(SettingsKey.customNotchHeight) private var customNotchHeight = SettingsDefaults.customNotchHeight
+    @AppStorage(SettingsKey.notchHeightMode) private var notchHeightMode = SettingsDefaults.notchHeightMode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var size: CGFloat { fontSize == 11 ? 11.5 : CGFloat(fontSize) }
+    private var name: String { showProjectName ? "web-app" : "Update session expiry" }
+    private static let sampleReply = """
+        Updated the expiry check in `auth.ts`.
+        - Stale sessions now expire on schedule.
+        - Added a test for refresh after expiry.
+        """
+    private static let sampleTasks = AgentTaskList(items: [
+        AgentTaskItem(id: "1", title: "Review expiry check", status: .completed),
+        AgentTaskItem(id: "2", title: "Verify session refresh", status: .inProgress),
+        AgentTaskItem(id: "3", title: "Add a regression test", status: .pending),
+    ], completedAt: nil)
+
+    var body: some View {
+        VStack(spacing: ObsidianPaper.spaceMD) {
+            let height = notchHeightMode == NotchHeightMode.custom.rawValue ? min(42, max(20, customNotchHeight)) : 26
+            HStack(spacing: 6) {
+                AgentActivityBars(alwaysVisible: true)
+                Text(String(format: L10n.shared["island_active_count"], 1))
+                Spacer(minLength: 4)
+                Text(showToolStatus ? L10n.shared["island_activity_editing"] : "1")
+            }
+            .font(ObsidianPaper.label)
+            .foregroundStyle(ObsidianPaper.shellTextPrimary)
+            .padding(.horizontal, ObsidianPaper.spaceMD)
+            .frame(width: 120 + CGFloat(collapsedWidthScale), height: height)
+            .background(ObsidianPaper.shellBackground, in: Capsule())
+
+            VStack(alignment: .leading, spacing: ObsidianPaper.spaceXS) {
+                HStack(spacing: 6) {
+                    AgentActivityBars(alwaysVisible: true)
+                    Text(name)
+                        .font(.system(size: max(12.5, size + 1), weight: .semibold))
+                        .tracking(-0.1)
+                        .lineLimit(1)
+                    if showGitBranch { BranchPill(branch: "feat/session-expiry", fontSize: max(10.5, size - 1)) }
+                    Spacer(minLength: 4)
+                    Text("1m")
+                        .font(ObsidianPaper.label)
+                        .monospacedDigit()
+                        .foregroundStyle(ObsidianPaper.inkSecondary)
+                }
+                if density == .comfortable {
+                    HStack(spacing: 5) {
+                        ProviderMark(source: "claude", size: 13)
+                        Text("Claude Code · Edit auth.ts")
+                        Spacer(minLength: 4)
+                        if showModelLabel { Text("Sonnet 4").font(ObsidianPaper.label) }
+                    }
+                    .font(.system(size: size))
+                    .foregroundStyle(ObsidianPaper.inkSecondary)
+                    if showDetails {
+                        HStack(spacing: 5) {
+                            AgentStatusGlyph(color: ObsidianPaper.precisionBlue, size: 6)
+                            AgentStatusGlyph(color: ObsidianPaper.inkMuted, size: 6)
+                        }
+                    }
+                    if showTaskProgress {
+                        AgentTaskProgressView(tasks: Self.sampleTasks, fontSize: size)
+                    }
+                    AssistantReplyText(text: Self.sampleReply, fontSize: size, lineLimit: lineLimit > 0 ? lineLimit : nil)
+                    if showSessionRecap {
+                        Text("Tests now cover session expiry.")
+                            .font(.system(size: size))
+                            .foregroundStyle(ObsidianPaper.inkSecondary)
+                    }
+                }
+            }
+            .foregroundStyle(ObsidianPaper.inkPrimary)
+            .padding(density == .compact ? ObsidianPaper.spaceSM : ObsidianPaper.spaceMD)
+            .paperCard(ObsidianPaper.paperSecondary)
+            .padding(ObsidianPaper.spaceMD)
+            .background(ObsidianPaper.shellBackground, in: RoundedRectangle(cornerRadius: ObsidianPaper.shellBottomRadius))
+        }
+        .frame(maxWidth: ObsidianPaper.panelWidth)
+        .padding(.vertical, ObsidianPaper.spaceXS)
+        .animation(ObsidianPaper.tabMotion(reduceMotion: reduceMotion), value: density)
+    }
+}
+
+// MARK: - Agent Status
+
+private struct AgentStatusPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @State private var previewStatus: AgentStatus = .processing
+    @AppStorage(SettingsKey.mascotSpeed) private var speed = SettingsDefaults.mascotSpeed
+    @AppStorage(SettingsKey.defaultSource) private var defaultSource = SettingsDefaults.defaultSource
+    @AppStorage(SettingsKey.showMultiMascotSquad) private var showProviders = SettingsDefaults.showMultiMascotSquad
+
+    private let providers: [(source: String, name: String)] = [
+        ("claude", "Claude Code"),
+        ("codex", "Codex (OpenAI)"),
+        ("grok", "Grok CLI"),
+        ("gemini", "Gemini CLI"),
+        ("cursor", "Cursor"),
+        ("trae", "Trae"),
+        ("traecn", "Trae CN"),
+        ("copilot", "GitHub Copilot"),
+        ("qoder", "Qoder"),
+        ("qoderwork", "QoderWork"),
+        ("droid", "Factory"),
+        ("codebuddy", "CodeBuddy"),
+        ("codybuddycn", "CodyBuddyCN"),
+        ("stepfun", "StepFun"),
+        ("antigravity", "AntiGravity"),
+        ("workbuddy", "WorkBuddy"),
+        ("hermes", "Hermes"),
+        ("openclaw", "OpenClaw"),
+        ("qwen", "Qwen Code"),
+        ("kimi", "Kimi Code CLI"),
+        ("kiro", "Kiro"),
+        ("minimax", "MiniMax Code CLI"),
+        ("pi", "Pi"),
+        ("omp", "Oh My Pi"),
+        ("opencode", "OpenCode"),
+        ("mimo", "MiMo Code / Xiaomi MiMo"),
+        ("cline", "Cline"),
+        ("google-antigravity", "Google Antigravity"),
+        ("aiwork", "AiWork"),
+        ("aiwork-cli", "AiWork CLI"),
+        ("dsh", "DeepSeek Harness"),
+    ]
+
+    var body: some View {
+        Form {
+            Section(l10n["preview"]) {
+                Picker(l10n["preview_status"], selection: $previewStatus) {
+                    Text(l10n["processing"]).tag(AgentStatus.processing)
+                    Text(l10n["idle"]).tag(AgentStatus.idle)
+                    Text(l10n["waiting_approval"]).tag(AgentStatus.waitingApproval)
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 8) {
+                    ProviderMark(source: defaultSource, color: ObsidianPaper.shellTextPrimary)
+                    Text(providers.first { $0.source == defaultSource }?.name ?? defaultSource)
+                    Spacer(minLength: 8)
+                    switch previewStatus {
+                    case .waitingApproval:
+                        AgentStatusGlyph(color: ObsidianPaper.signalOrange)
+                    case .processing, .running:
+                        AgentActivityBars(alwaysVisible: true)
+                    default:
+                        AgentStatusGlyph(color: ObsidianPaper.inkMuted, size: 6)
+                    }
+                }
+                .font(ObsidianPaper.header)
+                .foregroundStyle(ObsidianPaper.shellTextPrimary)
+                .padding(.horizontal, ObsidianPaper.spaceMD)
+                .frame(height: 32)
+                .background(ObsidianPaper.shellBackground, in: Capsule())
+            }
+
+            Section {
+                HStack {
+                    Text(l10n["mascot_speed"])
+                    Spacer()
+                    Text(speed == 0 ? l10n["speed_off"] : String(format: "%.1f×", Double(speed) / 100))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: Binding(get: { Double(speed) }, set: { speed = Int($0) }), in: 0...300, step: 25)
+                    .accessibilityLabel(l10n["mascot_speed"])
+                Picker(selection: $defaultSource) {
+                    ForEach(providers, id: \.source) { provider in
+                        Text(provider.name).tag(provider.source)
+                    }
+                } label: {
+                    Text(l10n["default_mascot"])
+                    Text(l10n["default_mascot_desc"])
+                }
+
+                Toggle(isOn: $showProviders) {
+                    Text(l10n["multi_mascot_squad_title"])
+                    Text(l10n["multi_mascot_squad_desc"])
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Sound Page
+
+private struct SoundPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.soundEnabled) private var soundEnabled = SettingsDefaults.soundEnabled
+    @AppStorage(SettingsKey.soundVolume) private var soundVolume = SettingsDefaults.soundVolume
+    @AppStorage(SettingsKey.soundSessionStart) private var soundSessionStart = SettingsDefaults.soundSessionStart
+    @AppStorage(SettingsKey.soundTaskComplete) private var soundTaskComplete = SettingsDefaults.soundTaskComplete
+    @AppStorage(SettingsKey.soundTaskError) private var soundTaskError = SettingsDefaults.soundTaskError
+    @AppStorage(SettingsKey.soundApprovalNeeded) private var soundApprovalNeeded = SettingsDefaults.soundApprovalNeeded
+    @AppStorage(SettingsKey.soundPromptSubmit) private var soundPromptSubmit = SettingsDefaults.soundPromptSubmit
+    @AppStorage(SettingsKey.soundBoot) private var soundBoot = SettingsDefaults.soundBoot
+    @AppStorage(SettingsKey.quietHoursEnabled) private var quietHoursEnabled = SettingsDefaults.quietHoursEnabled
+    @AppStorage(SettingsKey.quietHoursStart) private var quietHoursStart = SettingsDefaults.quietHoursStart
+    @AppStorage(SettingsKey.quietHoursEnd) private var quietHoursEnd = SettingsDefaults.quietHoursEnd
+    @AppStorage(SettingsKey.autoMuteWhenAway) private var autoMuteWhenAway = SettingsDefaults.autoMuteWhenAway
+
+    /// DatePicker works in wall-clock Dates; storage is minutes since midnight.
+    private func timeBinding(_ minutes: Binding<Int>) -> Binding<Date> {
+        Binding<Date>(
+            get: {
+                Calendar.current.date(
+                    bySettingHour: minutes.wrappedValue / 60,
+                    minute: minutes.wrappedValue % 60,
+                    second: 0,
+                    of: Date()
+                ) ?? Date()
+            },
+            set: { date in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+                minutes.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+            }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(l10n["enable_sound"], isOn: $soundEnabled)
+                if soundEnabled {
+                    HStack(spacing: 8) {
+                        Text(l10n["volume"])
+                        Image(systemName: "speaker.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Slider(
+                            value: Binding(
+                                get: { Double(soundVolume) },
+                                set: { soundVolume = Int($0) }
+                            ),
+                            in: 0...100,
+                            // 1 % steps: the low end is tapered (SoundVolumeCurve),
+                            // so single percents are audibly different there.
+                            step: 1
+                        )
+                        Image(systemName: "speaker.wave.3.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text("\(soundVolume)%")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                }
+            }
+
+            if soundEnabled {
+                Section(l10n["sessions"]) {
+                    SoundEventRow(title: l10n["session_start"], subtitle: l10n["new_claude_session"], soundName: "8bit_start", isOn: $soundSessionStart)
+                    SoundEventRow(title: l10n["task_complete"], subtitle: l10n["ai_completed_reply"], soundName: "8bit_complete", isOn: $soundTaskComplete)
+                    SoundEventRow(title: l10n["task_error"], subtitle: l10n["tool_or_api_error"], soundName: "8bit_error", isOn: $soundTaskError)
+                }
+
+                Section(l10n["interaction"]) {
+                    SoundEventRow(title: l10n["approval_needed"], subtitle: l10n["waiting_approval_desc"], soundName: "8bit_approval", isOn: $soundApprovalNeeded)
+                    SoundEventRow(title: l10n["task_confirmation"], subtitle: l10n["you_sent_message"], soundName: "8bit_submit", isOn: $soundPromptSubmit)
+                }
+
+                Section(l10n["system_section"]) {
+                    SoundEventRow(title: l10n["boot_sound"], subtitle: l10n["boot_sound_desc"], soundName: "8bit_boot", isOn: $soundBoot)
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(l10n["quiet_hours"], isOn: $quietHoursEnabled)
+                        Text(l10n["quiet_hours_desc"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if quietHoursEnabled {
+                        HStack(spacing: 16) {
+                            DatePicker(
+                                l10n["quiet_hours_start"],
+                                selection: timeBinding($quietHoursStart),
+                                displayedComponents: .hourAndMinute
+                            )
+                            DatePicker(
+                                l10n["quiet_hours_end"],
+                                selection: timeBinding($quietHoursEnd),
+                                displayedComponents: .hourAndMinute
+                            )
+                        }
+                        .datePickerStyle(.field)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(l10n["auto_mute_when_away"], isOn: $autoMuteWhenAway)
+                        Text(l10n["auto_mute_when_away_desc"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct SoundEventRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    let title: String
+    var subtitle: String? = nil
+    let soundName: String
+    @Binding var isOn: Bool
+    @State private var customPath: String = ""
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if customPath.isEmpty {
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                } else {
+                    Text(l10n["custom_sound_set"].replacingOccurrences(of: "%@", with: URL(fileURLWithPath: customPath).lastPathComponent))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 16)
+            // Choose custom sound
+            Menu {
+                Button {
+                    chooseCustomSound()
+                } label: {
+                    Label(l10n["choose_sound_file"], systemImage: "folder")
+                }
+                if !customPath.isEmpty {
+                    Button {
+                        clearCustomSound()
+                    } label: {
+                        Label(l10n["reset_to_default"], systemImage: "arrow.counterclockwise")
+                    }
+                }
+            } label: {
+                Image(systemName: customPath.isEmpty ? "waveform" : "waveform.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(customPath.isEmpty ? .secondary : Color.orange)
+            }
+            .menuStyle(.borderlessButton)
+            .frame(width: 24)
+            Button {
+                if !customPath.isEmpty {
+                    SoundManager.shared.previewCustom(customPath)
+                } else {
+                    SoundManager.shared.preview(soundName)
+                }
+            } label: {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+        }
+        .onAppear {
+            customPath = UserDefaults.standard.string(forKey: SettingsKey.soundCustomPath(soundName)) ?? ""
+        }
+    }
+
+    private func chooseCustomSound() {
+        let panel = NSOpenPanel()
+        panel.title = l10n["choose_sound_file"]
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            customPath = url.path
+            UserDefaults.standard.set(url.path, forKey: SettingsKey.soundCustomPath(soundName))
+        }
+    }
+
+    private func clearCustomSound() {
+        customPath = ""
+        UserDefaults.standard.removeObject(forKey: SettingsKey.soundCustomPath(soundName))
+    }
+}
+
+// MARK: - About Page
+
+private struct AboutPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var updater = UpdateChecker.shared
+
+    var body: some View {
+        VStack {
+            Spacer()
+
+            VStack(spacing: 24) {
+                AppLogoView(size: 100)
+
+                VStack(spacing: 6) {
+                    Text(AppIdentity.displayName)
+                        .font(.system(size: 26, weight: .bold))
+                    Text("Version \(AppVersion.current)")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(spacing: 4) {
+                    Text(l10n["about_desc1"])
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                    Text(String(format: l10n["about_desc2"], ConfigInstaller.builtInIntegrationCount))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                }
+
+                HStack(spacing: 12) {
+                    aboutLink("GitHub", icon: "chevron.left.forwardslash.chevron.right", url: AppIdentity.repositoryURL)
+                    aboutLink("Issues", icon: "ladybug", url: AppIdentity.issuesURL)
+                    aboutLink(
+                        String(format: l10n["release_notes_for_version"], AppVersion.current),
+                        icon: "doc.text",
+                        url: ReleaseNotesLink.url(forVersion: AppVersion.current).absoluteString
+                    )
+                }
+
+                // In-app update section
+                updateSection
+
+                if let reason = updater.readOnlyInstallReason {
+                    readOnlyLocationNotice(reason)
+                }
+
+                Button {
+                    DiagnosticsExporter.export()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "ladybug")
+                            .font(.system(size: 11))
+                        Text(l10n["export_diagnostics"])
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                    )
+                }
+                .buttonStyle(.plain)
+                // What the zip holds, also on the save panel it opens.
+                .help(l10n["export_diagnostics_desc"])
+                .onHover { h in
+                    if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            Spacer()
+        }
+    }
+
+    @ViewBuilder
+    private var updateSection: some View {
+        switch updater.state {
+        case .idle:
+            aboutButton(l10n["check_for_updates"], icon: "arrow.triangle.2.circlepath") {
+                updater.checkForUpdates()
+            }
+
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(l10n["check_for_updates"])
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+
+        case .upToDate:
+            Button {
+                updater.checkForUpdates()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.system(size: 13))
+                    Text(String(format: l10n["no_update_body"], AppVersion.current))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .onHover { h in
+                if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            }
+
+        case let .available(version):
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.blue)
+                        .font(.system(size: 13))
+                    Text(String(format: l10n["update_available_body"], version, AppVersion.current))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if updater.isHomebrewInstall {
+                    HStack(spacing: 8) {
+                        Text(l10n["update_homebrew_command"])
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
+                        aboutButton(l10n["update_copy_command"], icon: "doc.on.doc") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(l10n["update_homebrew_command"], forType: .string)
+                        }
+                    }
+                } else {
+                    // Sparkle owns the download + install alert; this button just
+                    // re-surfaces it if the user dismissed it earlier.
+                    aboutButton(l10n["update_now"], icon: "arrow.down.to.line") {
+                        updater.checkForUpdates()
+                    }
+                }
+            }
+
+        // Download progress and install state are owned by Sparkle's standard
+        // UI, not the About page — those enum cases no longer exist.
+
+        case let .failed(message):
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.system(size: 13))
+                    Text(String(format: l10n["update_failed_body"], message))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                aboutButton(l10n["update_retry"], icon: "arrow.clockwise") {
+                    updater.checkForUpdates()
+                }
+            }
+        }
+    }
+
+    /// Sparkle cannot replace a bundle it may not write, and its failure alert
+    /// never says why. Say it up front, with the one fix that works.
+    private func readOnlyLocationNotice(_ reason: AppInstallLocation.ReadOnlyReason) -> some View {
+        let message: String
+        switch reason {
+        case .translocated: message = l10n["readonly_location_translocated"]
+        case .diskImage: message = l10n["readonly_location_disk_image"]
+        case .readOnlyVolume: message = l10n["readonly_location_volume"]
+        }
+        return VStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.system(size: 13))
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            aboutButton(l10n["open_applications_folder"], icon: "folder") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
+            }
+        }
+        .frame(maxWidth: 420)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(0.08))
+        )
+    }
+
+    private func aboutButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { h in
+            if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+    }
+
+    private func aboutLink(_ title: String, icon: String, url: String) -> some View {
+        aboutButton(title, icon: icon) {
+            if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+        }
+    }
+}
+
+// MARK: - Behavior Animation Previews
+
+private enum BehaviorAnim {
+    case hideFullscreen
+    case hideNoSession
+    case smartSuppress
+    case autoExpandPermission
+    case autoExpandQuestion
+    case collapseMouseLeave
+    case clickJumpCollapse
+    case hapticHover
+}
+
+struct ClickJumpCollapsePreviewTimeline {
+    let expand: Double
+    let showClickRing: Bool
+    let ringOpacity: Double
+    let ringRadius: CGFloat
+    let cursorX: CGFloat
+    let cursorY: CGFloat
+    let clickPointY: CGFloat
+    let showSuccessArrow: Bool
+    let successArrowOpacity: Double
+}
+
+func clickJumpCollapsePreviewTimeline(progress: Double) -> ClickJumpCollapsePreviewTimeline {
+    // Wrap to [0,1) so loop seam is identical between end and start.
+    let p = progress >= 1 ? progress.truncatingRemainder(dividingBy: 1) : min(1, max(0, progress))
+
+    let clickPointY: CGFloat = 16 // lowered ~20% vs previous ~8
+
+    // Seam-friendly phases:
+    // [0.00, 0.08): expanded + cursor very fast move in (from offscreen)
+    // [0.08, 0.26): expanded + cursor hover before click
+    // [0.26, 0.32): click ring pulse
+    // [0.32, 0.47): collapse (match mouse-leave collapse speed)
+    // [0.47, 0.62): collapsed hold
+    // [0.62, 0.80): cursor moves fully offscreen
+    // [0.80, 0.93): expand back (match mouse-leave expand speed, after cursor is offscreen)
+    // [0.93, 1.00): fully expanded idle with cursor still offscreen
+    let expand: Double
+    switch p {
+    case ..<0.32:
+        expand = 1.0
+    case ..<0.47:
+        expand = max(0, 1.0 - (p - 0.32) / 0.15)
+    case ..<0.80:
+        expand = 0
+    case ..<0.93:
+        expand = min(1, (p - 0.80) / 0.13)
+    default:
+        expand = 1.0
+    }
+
+    // Cursor path: offscreen -> click point -> offscreen, aligned to mouse-leave move-out timing.
+    let cursorX: CGFloat
+    let cursorY: CGFloat
+    switch p {
+    case ..<0.08:
+        let m = p / 0.08
+        cursorX = CGFloat((1 - m) * 34)
+        cursorY = CGFloat((1 - m) * 28)
+    case ..<0.62:
+        cursorX = 0
+        cursorY = 0
+    case ..<0.80:
+        let m = (p - 0.62) / 0.18
+        cursorX = CGFloat(m * 34)
+        cursorY = CGFloat(m * 28)
+    default:
+        cursorX = 34
+        cursorY = 28
+    }
+
+    let ringWindow = p >= 0.26 && p <= 0.32
+    let ringPhase = ringWindow ? (p - 0.26) / 0.06 : 0
+    let ringOpacity = ringWindow ? sin(ringPhase * .pi) : 0
+    let ringRadius: CGFloat = 4 + CGFloat(ringPhase) * 6
+
+    let arrowWindow = p >= 0.34 && p <= 0.42
+    let arrowPhase = arrowWindow ? (p - 0.34) / 0.08 : 0
+    let arrowOpacity = arrowWindow ? sin(arrowPhase * .pi) : 0
+
+    return ClickJumpCollapsePreviewTimeline(
+        expand: expand,
+        showClickRing: ringWindow,
+        ringOpacity: ringOpacity,
+        ringRadius: ringRadius,
+        cursorX: cursorX,
+        cursorY: cursorY,
+        clickPointY: clickPointY,
+        showSuccessArrow: arrowWindow,
+        successArrowOpacity: arrowOpacity
+    )
+}
+
+private struct BehaviorToggleRow: View {
+    let title: String
+    let desc: String
+    @Binding var isOn: Bool
+    let animation: BehaviorAnim
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack(spacing: 12) {
+                NotchMiniAnim(animation: animation)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(desc)
+                }
+            }
+        }
+    }
+}
+
+/// Canvas-based Obsidian & Paper notch preview for Behavior toggles.
+private struct NotchMiniAnim: View {
+    let animation: BehaviorAnim
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum MiniCardKind {
+        case session
+        case approval
+        case question
+    }
+
+    var body: some View {
+        // FrameClock, not TimelineView: one this fast updates on every
+        // display frame and lays the whole Settings page out each time (#381).
+        FrameClock(interval: FrameTicker.step) { now in
+            Canvas { c, sz in
+                draw(c, sz: sz, t: now)
+            }
+        }
+        .frame(width: 72, height: 48)
+        .background(
+            LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color(red: 0.13, green: 0.135, blue: 0.15), Color(red: 0.095, green: 0.10, blue: 0.115)]
+                    : [Color(red: 0.94, green: 0.935, blue: 0.915), Color(red: 0.895, green: 0.89, blue: 0.865)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
+        )
+    }
+
+    private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: Double) -> CGFloat {
+        a + (b - a) * CGFloat(min(1, max(0, t)))
+    }
+
+    private func draw(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        switch animation {
+        case .hideFullscreen:       drawFullscreen(c, sz: sz, t: t)
+        case .hideNoSession:        drawNoSession(c, sz: sz, t: t)
+        case .smartSuppress:        drawSuppress(c, sz: sz, t: t)
+        case .autoExpandPermission: drawAutoExpandCard(c, sz: sz, t: t, kind: .approval)
+        case .autoExpandQuestion:   drawAutoExpandCard(c, sz: sz, t: t, kind: .question)
+        case .collapseMouseLeave:   drawMouseLeave(c, sz: sz, t: t)
+        case .clickJumpCollapse:    drawClickJumpCollapse(c, sz: sz, t: t)
+        case .hapticHover:          drawHaptic(c, sz: sz, t: t)
+        }
+    }
+
+    /// Top-flush Obsidian shell path (flat against the top bezel, smooth rounded bottom corners).
+    private func notchPath(in rect: CGRect, bottomRadius: CGFloat) -> Path {
+        let r = min(bottomRadius, rect.width / 2, rect.height)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+
+    /// Draw Eave's Obsidian & Paper notch: top-flush obsidian shell with Precision Blue / Signal Orange
+    /// telemetry when collapsed, and a warm Paper card inside when expanded.
+    private func drawNotch(
+        _ c: GraphicsContext,
+        sz: CGSize,
+        w: CGFloat,
+        h: CGFloat,
+        op: Double,
+        xOffset: CGFloat = 0,
+        collapsedAccent: Color = ObsidianPaper.precisionBlue,
+        showBars: Bool = true,
+        cardKind: MiniCardKind = .session,
+        ringColor: Color? = nil
+    ) {
+        guard op > 0.01 else { return }
+        let x = (sz.width - w) / 2 + xOffset
+        let rect = CGRect(x: x, y: 0, width: w, height: h)
+        let r: CGFloat = h > 16 ? 7.5 : min(4.5, h * 0.45)
+        let shell = notchPath(in: rect, bottomRadius: r)
+
+        c.fill(shell, with: .color(ObsidianPaper.shellBackground.opacity(op)))
+        if let ringColor {
+            c.stroke(shell, with: .color(ringColor), lineWidth: 1.0)
+        }
+
+        if h <= 16 {
+            // Collapsed Eave glance bar: crisp telemetry bars + micro status bar
+            let cy = h * 0.52
+            if showBars {
+                let heights: [CGFloat] = [2.4, 4.4, 3.0]
+                let barX = x + 5.5
+                for (i, bh) in heights.enumerated() {
+                    let barRect = CGRect(x: barX + CGFloat(i) * 2.2, y: cy - bh / 2, width: 1.3, height: bh)
+                    c.fill(
+                        Path(roundedRect: barRect, cornerRadius: 0.65),
+                        with: .color(collapsedAccent.opacity(op))
+                    )
+                }
+            } else {
+                let dotRect = CGRect(x: x + 5.5, y: cy - 1.5, width: 3, height: 3)
+                c.fill(Path(ellipseIn: dotRect), with: .color(collapsedAccent.opacity(op)))
+            }
+            let rightW = max(5, w * 0.24)
+            let rightRect = CGRect(x: rect.maxX - 5.5 - rightW, y: cy - 1.0, width: rightW, height: 2.0)
+            c.fill(
+                Path(roundedRect: rightRect, cornerRadius: 1.0),
+                with: .color(ObsidianPaper.paperPrimary.opacity(0.42 * op))
+            )
+        } else {
+            // Expanded Obsidian & Paper shell: header tabs + warm paper card
+            let expandProgress = Double(min(1, (h - 15) / 14))
+            let contentOp = op * expandProgress
+
+            // Mini header bar: status dot + active paper tab pill
+            let headerY: CGFloat = 4.2
+            c.fill(
+                Path(ellipseIn: CGRect(x: x + 5, y: headerY, width: 2.6, height: 2.6)),
+                with: .color((cardKind == .approval ? ObsidianPaper.signalOrange : ObsidianPaper.precisionBlue).opacity(contentOp))
+            )
+            let tabW: CGFloat = 10
+            c.fill(
+                Path(roundedRect: CGRect(x: rect.midX - tabW / 2, y: headerY - 0.3, width: tabW, height: 3.2), cornerRadius: 1.6),
+                with: .color(ObsidianPaper.paperPrimary.opacity(0.88 * contentOp))
+            )
+
+            // Inner warm Paper card (#F4F4F0)
+            let cardTop: CGFloat = 10.0
+            let cardH = max(0, h - cardTop - 4.0)
+            if cardH > 6 {
+                let cardRect = CGRect(x: x + 4.0, y: cardTop, width: w - 8.0, height: cardH)
+                let cardPath = Path(roundedRect: cardRect, cornerRadius: 4.0, style: .continuous)
+                c.fill(cardPath, with: .color(ObsidianPaper.paperPrimary.opacity(contentOp)))
+
+                let ix = cardRect.minX + 4.0
+                let iw = cardRect.width - 8.0
+                let dotColor: Color = cardKind == .approval ? ObsidianPaper.signalOrange : ObsidianPaper.precisionBlue
+                c.fill(
+                    Path(ellipseIn: CGRect(x: ix, y: cardRect.minY + 3.8, width: 2.6, height: 2.6)),
+                    with: .color(dotColor.opacity(contentOp))
+                )
+                c.fill(
+                    Path(roundedRect: CGRect(x: ix + 4.5, y: cardRect.minY + 4.0, width: iw * 0.56, height: 2.2), cornerRadius: 1.1),
+                    with: .color(ObsidianPaper.inkPrimary.opacity(0.82 * contentOp))
+                )
+
+                switch cardKind {
+                case .session:
+                    if cardH > 14 {
+                        c.fill(
+                            Path(roundedRect: CGRect(x: ix + 4.5, y: cardRect.minY + 8.8, width: iw * 0.72, height: 1.8), cornerRadius: 0.9),
+                            with: .color(ObsidianPaper.inkSecondary.opacity(0.45 * contentOp))
+                        )
+                    }
+                    if cardH > 19 {
+                        c.fill(
+                            Path(roundedRect: CGRect(x: ix + 4.5, y: cardRect.minY + 13.0, width: iw * 0.44, height: 1.8), cornerRadius: 0.9),
+                            with: .color(ObsidianPaper.inkMuted.opacity(0.40 * contentOp))
+                        )
+                    }
+                case .approval:
+                    if cardH > 13 {
+                        // Mini diff/command preview block
+                        c.fill(
+                            Path(roundedRect: CGRect(x: ix, y: cardRect.minY + 8.5, width: iw, height: 4.5), cornerRadius: 1.5),
+                            with: .color(ObsidianPaper.inkPrimary.opacity(0.08 * contentOp))
+                        )
+                    }
+                    if cardH > 18 {
+                        // Deny (muted) + Allow (obsidian) action buttons
+                        let btnY = cardRect.maxY - 5.5
+                        let btnW = (iw - 3) / 2
+                        c.fill(
+                            Path(roundedRect: CGRect(x: ix, y: btnY, width: btnW, height: 3.6), cornerRadius: 1.6),
+                            with: .color(ObsidianPaper.inkPrimary.opacity(0.14 * contentOp))
+                        )
+                        c.fill(
+                            Path(roundedRect: CGRect(x: ix + btnW + 3, y: btnY, width: btnW, height: 3.6), cornerRadius: 1.6),
+                            with: .color(ObsidianPaper.shellBackground.opacity(0.92 * contentOp))
+                        )
+                    }
+                case .question:
+                    if cardH > 14 {
+                        // Two mini selectable option rows (first highlighted with Precision Blue)
+                        let row1 = CGRect(x: ix, y: cardRect.minY + 8.5, width: iw, height: 4.2)
+                        c.fill(Path(roundedRect: row1, cornerRadius: 1.6), with: .color(ObsidianPaper.precisionBlue.opacity(0.18 * contentOp)))
+                        c.fill(Path(ellipseIn: CGRect(x: ix + 2.0, y: row1.midY - 1.1, width: 2.2, height: 2.2)),
+                               with: .color(ObsidianPaper.precisionBlue.opacity(contentOp)))
+                        c.fill(Path(roundedRect: CGRect(x: ix + 6.0, y: row1.midY - 0.8, width: iw * 0.52, height: 1.6), cornerRadius: 0.8),
+                               with: .color(ObsidianPaper.inkPrimary.opacity(0.75 * contentOp)))
+                    }
+                    if cardH > 19 {
+                        let row2 = CGRect(x: ix, y: cardRect.minY + 14.0, width: iw, height: 4.2)
+                        c.fill(Path(roundedRect: row2, cornerRadius: 1.6), with: .color(ObsidianPaper.inkPrimary.opacity(0.07 * contentOp)))
+                        c.fill(Path(roundedRect: CGRect(x: ix + 6.0, y: row2.midY - 0.8, width: iw * 0.38, height: 1.6), cornerRadius: 0.8),
+                               with: .color(ObsidianPaper.inkSecondary.opacity(0.50 * contentOp)))
+                    }
+                }
+            }
+        }
+    }
+
+    private func drawCursor(_ c: GraphicsContext, x cx: CGFloat, y cy: CGFloat) {
+        var arrow = Path()
+        arrow.move(to: CGPoint(x: cx, y: cy))
+        arrow.addLine(to: CGPoint(x: cx, y: cy + 8))
+        arrow.addLine(to: CGPoint(x: cx + 2.5, y: cy + 6))
+        arrow.addLine(to: CGPoint(x: cx + 5.5, y: cy + 6))
+        arrow.closeSubpath()
+        c.fill(arrow, with: .color(.white.opacity(0.95)))
+        c.stroke(arrow, with: .color(ObsidianPaper.shellBackground.opacity(0.55)), lineWidth: 0.6)
+    }
+
+    // 1) Fullscreen: obsidian notch visible → dark fullscreen canvas slides in → notch fades out
+    private func drawFullscreen(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 3.5) / 3.5
+        let vis: Double = cycle < 0.28 ? 1.0 :
+            cycle < 0.44 ? 1.0 - (cycle - 0.28) / 0.16 :
+            cycle < 0.72 ? 0.0 :
+            min(1, (cycle - 0.72) / 0.16)
+
+        if vis < 0.98 {
+            let darkOp = 0.86 * (1 - vis)
+            c.fill(Path(CGRect(origin: .zero, size: sz)), with: .color(ObsidianPaper.shellBackground.opacity(darkOp)))
+            let cornerOp = cycle > 0.42 && cycle < 0.72 ? sin((cycle - 0.42) / 0.30 * .pi) * 0.65 : 0
+            if cornerOp > 0.01 {
+                let inset: CGFloat = 15
+                let len: CGFloat = 5.5
+                var corners = Path()
+                // Top-left
+                corners.move(to: CGPoint(x: inset, y: inset + len))
+                corners.addLine(to: CGPoint(x: inset, y: inset))
+                corners.addLine(to: CGPoint(x: inset + len, y: inset))
+                // Top-right
+                corners.move(to: CGPoint(x: sz.width - inset - len, y: inset))
+                corners.addLine(to: CGPoint(x: sz.width - inset, y: inset))
+                corners.addLine(to: CGPoint(x: sz.width - inset, y: inset + len))
+                // Bottom-left
+                corners.move(to: CGPoint(x: inset, y: sz.height - inset - len))
+                corners.addLine(to: CGPoint(x: inset, y: sz.height - inset))
+                corners.addLine(to: CGPoint(x: inset + len, y: sz.height - inset))
+                // Bottom-right
+                corners.move(to: CGPoint(x: sz.width - inset - len, y: sz.height - inset))
+                corners.addLine(to: CGPoint(x: sz.width - inset, y: sz.height - inset))
+                corners.addLine(to: CGPoint(x: sz.width - inset, y: sz.height - inset - len))
+                c.stroke(corners, with: .color(ObsidianPaper.paperPrimary.opacity(cornerOp)),
+                         style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+            }
+        }
+        drawNotch(c, sz: sz, w: 30, h: 10.5, op: vis)
+    }
+
+    // 2) No session: active telemetry clears → notch retracts cleanly
+    private func drawNoSession(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 3.5) / 3.5
+        let activeOp: Double = cycle < 0.25 ? 1.0 :
+            cycle < 0.40 ? 1.0 - (cycle - 0.25) / 0.15 :
+            cycle < 0.72 ? 0.0 :
+            min(1, (cycle - 0.72) / 0.15)
+        let notchVis: Double = cycle < 0.35 ? 1.0 :
+            cycle < 0.54 ? 1.0 - (cycle - 0.35) / 0.19 :
+            cycle < 0.72 ? 0.0 :
+            min(1, (cycle - 0.72) / 0.16)
+
+        let h = lerp(0, 10.5, notchVis)
+        let accent = activeOp > 0.2 ? ObsidianPaper.statusGreen : ObsidianPaper.inkMuted
+        drawNotch(c, sz: sz, w: 30, h: max(1, h), op: notchVis, collapsedAccent: accent, showBars: activeOp > 0.2)
+    }
+
+    // 3) Smart suppress: foreground terminal stays focused → event pulses softly but notch stays collapsed
+    private func drawSuppress(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 3.0) / 3.0
+        // Subtle foreground terminal window card in lower area
+        let termRect = CGRect(x: 11, y: 17, width: sz.width - 22, height: 24)
+        c.fill(
+            Path(roundedRect: termRect, cornerRadius: 4, style: .continuous),
+            with: .color(ObsidianPaper.shellBackground.opacity(colorScheme == .dark ? 0.55 : 0.10))
+        )
+        c.stroke(
+            Path(roundedRect: termRect, cornerRadius: 4, style: .continuous),
+            with: .color(ObsidianPaper.precisionBlue.opacity(0.32)),
+            lineWidth: 0.75
+        )
+        c.fill(
+            Path(roundedRect: CGRect(x: termRect.minX + 5, y: termRect.minY + 6, width: 18, height: 2), cornerRadius: 1),
+            with: .color(ObsidianPaper.inkSecondary.opacity(0.45))
+        )
+        c.fill(
+            Path(roundedRect: CGRect(x: termRect.minX + 5, y: termRect.minY + 11, width: 26, height: 2), cornerRadius: 1),
+            with: .color(ObsidianPaper.inkMuted.opacity(0.35))
+        )
+
+        let p1 = (cycle > 0.15 && cycle < 0.40) ? sin((cycle - 0.15) / 0.25 * .pi) : 0.0
+        let p2 = (cycle > 0.56 && cycle < 0.78) ? sin((cycle - 0.56) / 0.22 * .pi) : 0.0
+        let pulse = max(p1, p2)
+        let pw = 30 + CGFloat(pulse) * 6
+        let ph: CGFloat = 10.5 + CGFloat(pulse) * 2.0
+
+        drawNotch(
+            c, sz: sz, w: pw, h: ph, op: 1.0,
+            collapsedAccent: pulse > 0.1 ? ObsidianPaper.signalOrange : ObsidianPaper.precisionBlue,
+            showBars: pulse <= 0.1,
+            ringColor: pulse > 0.05 ? ObsidianPaper.signalOrange.opacity(0.55 * pulse) : nil
+        )
+    }
+
+    // 4 & 5) Auto-expand on permission / question: beacon pulses → Obsidian & Paper card expands smoothly
+    private func drawAutoExpandCard(_ c: GraphicsContext, sz: CGSize, t: Double, kind: MiniCardKind) {
+        let cycle = t.truncatingRemainder(dividingBy: 3.6) / 3.6
+        let accent = kind == .approval ? ObsidianPaper.signalOrange : ObsidianPaper.precisionBlue
+
+        let pulse = (cycle > 0.06 && cycle < 0.22) ? sin((cycle - 0.06) / 0.16 * .pi) : 0.0
+        let expand: Double = cycle < 0.18 ? 0 :
+            cycle < 0.32 ? (cycle - 0.18) / 0.14 :
+            cycle < 0.74 ? 1.0 :
+            cycle < 0.88 ? 1.0 - (cycle - 0.74) / 0.14 : 0
+
+        let pw = lerp(30, 62, expand)
+        let ph = lerp(10.5, 39, expand)
+        drawNotch(
+            c, sz: sz, w: pw, h: ph, op: 1.0,
+            collapsedAccent: accent,
+            showBars: false,
+            cardKind: kind,
+            ringColor: pulse > 0.05 ? accent.opacity(0.65 * pulse) : nil
+        )
+    }
+
+    // 6) Mouse leave: cursor enters → expands to Paper card → cursor leaves → collapses
+    private func drawMouseLeave(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 3.5) / 3.5
+        let expand: Double = cycle < 0.12 ? 0 :
+            cycle < 0.25 ? (cycle - 0.12) / 0.13 :
+            cycle < 0.50 ? 1.0 :
+            cycle < 0.65 ? 1.0 - (cycle - 0.50) / 0.15 : 0
+
+        let pw = lerp(30, 62, expand)
+        let ph = lerp(10.5, 36, expand)
+        drawNotch(c, sz: sz, w: pw, h: ph, op: 1.0, cardKind: .session)
+
+        let cursorPhase = cycle
+        if cursorPhase > 0.05 && cursorPhase < 0.68 {
+            let cx: CGFloat, cy: CGFloat
+            if cursorPhase < 0.12 {
+                let p = (cursorPhase - 0.05) / 0.07
+                cx = lerp(sz.width / 2 + 15, sz.width / 2 + 2, p)
+                cy = lerp(sz.height - 5, 8, p)
+            } else if cursorPhase < 0.50 {
+                cx = sz.width / 2 + 2
+                cy = lerp(8, 14, expand)
+            } else {
+                let p = (cursorPhase - 0.50) / 0.18
+                cx = lerp(sz.width / 2 + 2, sz.width - 3, min(1, p))
+                cy = lerp(14, sz.height - 3, min(1, p))
+            }
+            drawCursor(c, x: cx, y: cy)
+        }
+    }
+
+    // 7) Click jump: panel starts expanded → cursor clicks card with Precision Blue ring → collapses
+    private func drawClickJumpCollapse(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 3.5) / 3.5
+        let timeline = clickJumpCollapsePreviewTimeline(progress: cycle)
+
+        let pw = lerp(30, 62, timeline.expand)
+        let ph = lerp(10.5, 36, timeline.expand)
+        drawNotch(c, sz: sz, w: pw, h: ph, op: 1.0, cardKind: .session)
+
+        if timeline.showClickRing {
+            let r = timeline.ringRadius
+            let circle = Path(ellipseIn: CGRect(
+                x: sz.width / 2 - r,
+                y: timeline.clickPointY - r / 2,
+                width: r * 2,
+                height: r * 2
+            ))
+            c.stroke(circle, with: .color(ObsidianPaper.precisionBlue.opacity(0.65 * timeline.ringOpacity)), lineWidth: 1.1)
+        }
+
+        if timeline.showSuccessArrow {
+            c.draw(
+                Text("↗").font(.system(size: 10, weight: .bold))
+                    .foregroundColor(ObsidianPaper.statusGreen.opacity(0.85 * timeline.successArrowOpacity)),
+                at: CGPoint(x: sz.width / 2 + 13, y: timeline.clickPointY + 10)
+            )
+        }
+
+        drawCursor(c, x: sz.width / 2 + 2 + timeline.cursorX, y: timeline.clickPointY + timeline.cursorY)
+    }
+
+    // 8) Haptic: cursor approaches top-flush obsidian notch → subtle vibration + Signal Orange ripples
+    private func drawHaptic(_ c: GraphicsContext, sz: CGSize, t: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 2.5) / 2.5
+        let cursorIn = cycle > 0.05 && cycle < 0.55
+        let shakePhase = cycle > 0.15 && cycle < 0.35
+        let shakeOffset: CGFloat = shakePhase ? CGFloat(sin(cycle * 180)) * 2.0 : 0
+
+        drawNotch(
+            c, sz: sz, w: 30, h: 10.5, op: 1.0,
+            xOffset: shakeOffset,
+            collapsedAccent: shakePhase ? ObsidianPaper.signalOrange : ObsidianPaper.precisionBlue,
+            showBars: !shakePhase
+        )
+
+        if shakePhase {
+            let lineOp = sin((cycle - 0.15) / 0.20 * .pi)
+            let cx = sz.width / 2 + shakeOffset * 0.5
+            for dx: CGFloat in [-11, -6, 6, 11] {
+                let x = cx + dx
+                c.fill(
+                    Path(roundedRect: CGRect(x: x, y: 13.5, width: 1.0, height: 3.2), cornerRadius: 0.5),
+                    with: .color(ObsidianPaper.signalOrange.opacity(0.75 * lineOp))
+                )
+            }
+        }
+
+        if cursorIn {
+            let cx: CGFloat, cy: CGFloat
+            if cycle < 0.15 {
+                let p = (cycle - 0.05) / 0.10
+                cx = lerp(sz.width / 2 + 15, sz.width / 2 + 2, p)
+                cy = lerp(sz.height - 5, 8, p)
+            } else {
+                cx = sz.width / 2 + 2
+                cy = 8
+            }
+            drawCursor(c, x: cx, y: cy)
+        }
+    }
+}
+
+// MARK: - App Logo
+
+/// Obsidian & Paper architectural eave + sheltered terminal prompt (`>_`).
+/// Matches `logo.svg`, `AppIcon.icon`, and `AppIcon.icns`.
+private struct EaveOverhangShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let topLeft = CGPoint(x: w * 0.109, y: 0)
+        let topRight = CGPoint(x: w * 0.891, y: 0)
+        let botRightCorner = CGPoint(x: w * 0.811, y: h * 0.370)
+        let botLeftCorner = CGPoint(x: w * 0.189, y: h * 0.370)
+        let r = w * 0.074
+
+        var path = Path()
+        path.move(to: topLeft)
+        path.addLine(to: topRight)
+        path.addArc(tangent1End: botRightCorner, tangent2End: botLeftCorner, radius: r)
+        path.addArc(tangent1End: botLeftCorner, tangent2End: topLeft, radius: r)
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct AppLogoView: View {
+    var size: CGFloat = 100
+    var showBackground: Bool = true
+
+    var body: some View {
+        let tile = size * (showBackground ? 0.84 : 1.0)
+        let corner = tile * 0.225
+
+        ZStack {
+            if showBackground {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [ObsidianPaper.paperPrimary, Color(red: 0.925, green: 0.922, blue: 0.898)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
+
+            // Sheltered terminal prompt (`>_`)
+            Canvas { context, canvasSize in
+                let w = canvasSize.width
+                let h = canvasSize.height
+
+                var chevron = Path()
+                chevron.move(to: CGPoint(x: w * 0.322, y: h * 0.579))
+                chevron.addLine(to: CGPoint(x: w * 0.445, y: h * 0.666))
+                chevron.addLine(to: CGPoint(x: w * 0.322, y: h * 0.753))
+                context.stroke(
+                    chevron,
+                    with: .color(ObsidianPaper.precisionBlue),
+                    style: StrokeStyle(lineWidth: w * 0.047, lineCap: .round, lineJoin: .round)
+                )
+
+                let cursorRect = CGRect(
+                    x: w * 0.513,
+                    y: h * 0.729,
+                    width: w * 0.174,
+                    height: h * 0.045
+                )
+                context.fill(
+                    Path(roundedRect: cursorRect, cornerRadius: cursorRect.height / 2),
+                    with: .color(ObsidianPaper.inkPrimary)
+                )
+            }
+
+            // Overhanging Obsidian eave with warm-paper slit + Signal Orange beacon
+            EaveOverhangShape()
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 0.125, green: 0.133, blue: 0.157), ObsidianPaper.shellBackground],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .shadow(color: Color.black.opacity(0.28), radius: tile * 0.04, y: tile * 0.025)
+
+            Canvas { context, canvasSize in
+                let w = canvasSize.width
+                let h = canvasSize.height
+
+                let slit = CGRect(
+                    x: w * 0.479,
+                    y: h * 0.266,
+                    width: w * 0.113,
+                    height: h * 0.015
+                )
+                context.fill(
+                    Path(roundedRect: slit, cornerRadius: slit.height / 2),
+                    with: .color(ObsidianPaper.paperPrimary.opacity(0.46))
+                )
+
+                let r = w * 0.042
+                let led = CGRect(
+                    x: w * 0.668 - r,
+                    y: h * 0.273 - r,
+                    width: r * 2,
+                    height: r * 2
+                )
+                context.fill(Path(ellipseIn: led), with: .color(ObsidianPaper.signalOrange))
+            }
+        }
+        .frame(width: tile, height: tile)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .overlay {
+            if showBackground {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.10), lineWidth: max(0.5, size * 0.008))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Shortcuts Page
+
+private struct ShortcutsPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @State private var recordingAction: ShortcutAction?
+    @State private var eventMonitor: Any?
+    @State private var refreshKey = 0
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(ShortcutAction.allCases) { action in
+                    ShortcutRow(
+                        action: action,
+                        isRecording: recordingAction == action,
+                        onStartRecording: { startRecording(action) },
+                        onClear: { clearBinding(action) }
+                    )
+                    .id("\(action.rawValue)-\(refreshKey)")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onDisappear { stopRecording() }
+    }
+
+    private func startRecording(_ action: ShortcutAction) {
+        stopRecording()
+        recordingAction = action
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape — cancel
+                self.stopRecording()
+                return nil
+            }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard mods.contains(.command) || mods.contains(.control) || mods.contains(.option) else {
+                return nil
+            }
+            action.setBinding(keyCode: event.keyCode, modifiers: mods)
+            if !action.isEnabled { action.setEnabled(true) }
+            self.stopRecording()
+            self.refreshKey += 1
+            self.notifyChange()
+            return nil
+        }
+    }
+
+    private func clearBinding(_ action: ShortcutAction) {
+        action.setEnabled(false)
+        refreshKey += 1
+        notifyChange()
+    }
+
+    private func stopRecording() {
+        if let m = eventMonitor {
+            NSEvent.removeMonitor(m)
+            eventMonitor = nil
+        }
+        recordingAction = nil
+    }
+
+    private func notifyChange() {
+        if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.setupGlobalShortcut()
+        }
+    }
+}
+
+private struct ShortcutRow: View {
+    let action: ShortcutAction
+    let isRecording: Bool
+    let onStartRecording: () -> Void
+    let onClear: () -> Void
+    @ObservedObject private var l10n = L10n.shared
+
+    private var conflict: ShortcutAction? { action.conflictingAction() }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(l10n["shortcut_\(action.rawValue)"])
+                if action != .jumpToNextAttention {
+                    Text(l10n["shortcut_\(action.rawValue)_desc"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let conflict {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                        Text("\(l10n["shortcut_conflict"]) \(l10n["shortcut_\(conflict.rawValue)"])")
+                            .font(.caption)
+                    }
+                    .foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            if isRecording {
+                Text(l10n["shortcut_recording"])
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6).stroke(.orange, lineWidth: 1))
+            } else if action.isEnabled {
+                HStack(spacing: 6) {
+                    Text(action.binding.displayString)
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+                        .onTapGesture { onStartRecording() }
+
+                    Button(action: onClear) {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .font(.system(size: 14))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Text(l10n["shortcut_none"])
+                    .font(.system(size: 12, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+                    .onTapGesture { onStartRecording() }
+            }
+        }
+        .contentShape(Rectangle())
+        .help(action == .jumpToNextAttention ? l10n["shortcut_jumpToNextAttention_desc"] : "")
+    }
+}

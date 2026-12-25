@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="eave-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E2026"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#eave-grad)" d="M112 0H912L846.1 304.7Q830 379 754 379H270Q194 379 177.9 304.7Z"/>
+</svg>

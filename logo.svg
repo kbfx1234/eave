@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Eave icon (A4 — Obsidian & Paper architectural eave + sheltered terminal prompt) -->
+  <defs>
+    <clipPath id="squircle">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+    <linearGradient id="paper-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F7F7F3"/>
+      <stop offset="100%" stop-color="#ECEBE5"/>
+    </linearGradient>
+    <linearGradient id="obsidian-eave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#202228"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+    <radialGradient id="orange-led" cx="38%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#FF9A44"/>
+      <stop offset="58%" stop-color="#E85D04"/>
+      <stop offset="100%" stop-color="#C44900"/>
+    </radialGradient>
+    <filter id="eave-shadow" x="-15%" y="-10%" width="130%" height="145%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#09090B" flood-opacity="0.28"/>
+    </filter>
+    <filter id="led-glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feDropShadow dx="0" dy="0" stdDeviation="14" flood-color="#E85D04" flood-opacity="0.65"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <!-- Warm Paper Base (#F4F4F0) -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#paper-bg)"/>
+
+    <!-- Sheltered Terminal Prompt (>_) -->
+    <g transform="translate(100, 100) scale(0.8046875)">
+      <path d="M330 593L456 682L330 771" fill="none" stroke="#2563EB" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="525" y="747" width="178" height="46" rx="23" fill="#18181B"/>
+    </g>
+
+    <!-- Overhanging Obsidian Eave (#09090B) -->
+    <g transform="translate(100, 100) scale(0.8046875)">
+      <path fill="url(#obsidian-eave)" filter="url(#eave-shadow)" d="M112 0H912L846.1 304.7Q830 379 754 379H270Q194 379 177.9 304.7Z"/>
+      <!-- Subtle glass rim highlight -->
+      <path fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="3.5" d="M112 0H912L846.1 304.7Q830 379 754 379H270Q194 379 177.9 304.7Z"/>
+      <!-- Warm paper slit & Signal Orange beacon (#E85D04) -->
+      <rect x="490" y="272.5" width="116" height="15" rx="7.5" fill="#F4F4F0" fill-opacity="0.46"/>
+      <circle cx="684" cy="280" r="43" fill="url(#orange-led)" filter="url(#led-glow)"/>
+    </g>
+  </g>
+
+  <!-- Subtle outer frame so paper reads cleanly on white GitHub backgrounds -->
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#09090B" stroke-opacity="0.09" stroke-width="3"/>
+</svg>

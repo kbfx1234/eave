@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  update-homebrew:
+    if: github.repository == 'kbfx1234/eave'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Extract version from tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+
+      - name: Download DMG from release
+        run: |
+          curl -L \
+            "https://github.com/kbfx1234/eave/releases/download/v${VERSION}/Eave.dmg" \
+            -o Eave.dmg
+
+      - name: Compute SHA256
+        run: echo "SHA256=$(sha256sum Eave.dmg | awk '{print $1}')" >> $GITHUB_ENV
+
+      - name: Clone homebrew-tap
+        run: |
+          git clone "https://x-access-token:${{ secrets.HOMEBREW_TAP_TOKEN }}@github.com/kbfx1234/homebrew-tap.git" homebrew-tap
+
+      - name: Update Cask formula
+        run: |
+          mkdir -p homebrew-tap/Casks
+          cat > homebrew-tap/Casks/eave.rb <<'CASK_EOF'
+          cask "eave" do
+            version "VERSION_PLACEHOLDER"
+            sha256 "SHA256_PLACEHOLDER"
+
+            url "https://github.com/kbfx1234/eave/releases/download/v#{version}/Eave.dmg"
+            name "Eave"
+            desc "Menu bar companion for Claude Code, Codex, Gemini CLI and more"
+            homepage "https://github.com/kbfx1234/eave"
+
+            app "Eave.app"
+
+            zap trash: [
+              "~/.eave",
+            ]
+          end
+          CASK_EOF
+          sed -i "s/VERSION_PLACEHOLDER/${VERSION}/" homebrew-tap/Casks/eave.rb
+          sed -i "s/SHA256_PLACEHOLDER/${SHA256}/" homebrew-tap/Casks/eave.rb
+          sed -i 's/^          //' homebrew-tap/Casks/eave.rb
+
+      - name: Commit and push to homebrew-tap
+        run: |
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/eave.rb
+          git commit -m "Update eave to ${VERSION}"
+          git push
