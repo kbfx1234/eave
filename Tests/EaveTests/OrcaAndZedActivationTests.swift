@@ -88,7 +88,27 @@ final class OrcaAndZedActivationTests: XCTestCase {
         XCTAssertEqual(session.terminalName, "Orca Bot")
         XCTAssertEqual(
             TerminalActivator.orcaTarget(for: session),
-            .bot(slug: "parktopo3d", displayName: "ParkTopo3D")
+            .bot(slug: "parktopo3d", chatId: "50fde43c-c561-4ecf-a776-16709da3c17b", displayName: "ParkTopo3D")
+        )
+    }
+
+    func testParsePrimaryOrcaBotChatIdPrefersOpenMostRecentChat() {
+        let json = """
+        {
+          "ok": true,
+          "result": {
+            "bot": "ParkTopo3D",
+            "chats": [
+              {"id": "closed-newer", "closed": true, "home": false, "lastActivityAt": 9000},
+              {"id": "open-home", "closed": false, "home": true, "lastActivityAt": 5000},
+              {"id": "open-latest", "closed": false, "home": false, "lastActivityAt": 7000}
+            ]
+          }
+        }
+        """
+        XCTAssertEqual(
+            TerminalActivator.parsePrimaryOrcaBotChatId(from: Data(json.utf8)),
+            "open-latest"
         )
     }
 

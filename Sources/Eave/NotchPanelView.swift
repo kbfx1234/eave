@@ -531,13 +531,15 @@ struct NotchPanelView: View {
                 ZStack {
                     if usesFrostedGlass {
                         IslandVisualEffectView()
-                            .overlay(ObsidianPaper.shellBackground.opacity(0.94))
+                            .overlay(ObsidianPaper.shellBackground.opacity(0.42))
                             .clipShape(shape)
                     } else {
                         shape.fill(ObsidianPaper.shellBackground)
                     }
                     if shouldShowExpanded || isFloatingPill {
-                        shape.stroke(attentionRim?.opacity(0.35) ?? ObsidianPaper.shellBorder, lineWidth: 0.75)
+                        let rimColor = attentionRim?.opacity(usesFrostedGlass ? 0.45 : 0.35)
+                            ?? (usesFrostedGlass ? Color.white.opacity(0.16) : ObsidianPaper.shellBorder)
+                        shape.stroke(rimColor, lineWidth: 0.75)
                             .clipShape(shape)
                             .allowsHitTesting(false)
                     }

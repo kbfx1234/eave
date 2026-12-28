@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   update-homebrew:
-    if: github.repository == 'kbfx1234/eave'
+    if: github.repository == 'kbfx1234/eave' && vars.ENABLE_HOMEBREW_TAP == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Extract version from tag

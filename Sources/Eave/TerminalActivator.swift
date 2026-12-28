@@ -1031,7 +1031,7 @@ struct TerminalActivator {
     enum OrcaTarget: Equatable {
         case terminal(String)
         case worktree(String)
-        case bot(slug: String, displayName: String?)
+        case bot(slug: String, chatId: String?, displayName: String?)
         case agentSession(id: String, fallbackCwd: String?)
         case app
     }
@@ -1052,10 +1052,16 @@ struct TerminalActivator {
         guard isOrcaHost else { return nil }
 
         // Orca bots live under `~/.orca/bots/<slug>` and back a `folder:` workspace.
-        // `orca worktree activate` rejects folder workspaces, so route bots directly
-        // to window focus / `orca open --new-window --bot <slug>`.
+        // `orca worktree activate` rejects folder workspaces, and `orca open --new-window --bot`
+        // pops the bot out into a separate window. Route bots through
+        // `orca bot chats open <chatId> --bot <slug> --focus` so Orca switches in-place.
         if let cwd = session.cwd, let slug = SessionSnapshot.orcaBotSlug(from: cwd) {
-            return .bot(slug: slug, displayName: SessionSnapshot.orcaBotDisplayName(from: cwd))
+            let chatId = session.orcaAgentSessionId.flatMap { $0.isEmpty ? nil : $0 }
+            return .bot(
+                slug: slug,
+                chatId: chatId,
+                displayName: SessionSnapshot.orcaBotDisplayName(from: cwd)
+            )
         }
         if let worktreeId = session.orcaWorktreeId, !worktreeId.isEmpty, !worktreeId.hasPrefix("folder:") {
             return .worktree("id:\(worktreeId)")
@@ -1084,29 +1090,38 @@ struct TerminalActivator {
         )
     }
 
+    /// Pick the best chat id returned by `orca bot chats --bot <slug> --json`
+    /// when a restored bot card did not capture `ORCA_AGENT_SESSION_ID`.
+    /// Prefers open chats over closed ones, then the most recently active chat
+    /// (with the bot's `home` chat breaking ties).
+    static func parsePrimaryOrcaBotChatId(from data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["ok"] as? Bool) == true,
+              let result = root["result"] as? [String: Any],
+              let chats = result["chats"] as? [[String: Any]] else { return nil }
+
+        let candidates: [(id: String, closed: Bool, home: Bool, lastActivity: Double)] = chats.compactMap { chat in
+            guard let rawId = chat["id"] as? String else { return nil }
+            let id = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { return nil }
+            let closed = (chat["closed"] as? Bool) ?? false
+            let home = (chat["home"] as? Bool) ?? false
+            let lastActivity = (chat["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0
+            return (id, closed, home, lastActivity)
+        }
+        return candidates.sorted { lhs, rhs in
+            if lhs.closed != rhs.closed { return !lhs.closed }
+            if lhs.lastActivity != rhs.lastActivity { return lhs.lastActivity > rhs.lastActivity }
+            if lhs.home != rhs.home { return lhs.home }
+            return lhs.id < rhs.id
+        }.first?.id
+    }
+
     private static func findOrcaBinary() -> String? {
         findBinary("orca", extraPaths: [
             "/Applications/Orca.app/Contents/Resources/bin/orca",
             NSHomeDirectory() + "/Applications/Orca.app/Contents/Resources/bin/orca",
         ])
-    }
-
-    private static func hasOpenOrcaWindow(matching needles: [String]) -> Bool {
-        let lowerNeedles = needles.map { $0.lowercased() }.filter { !$0.isEmpty }
-        guard !lowerNeedles.isEmpty else { return false }
-        let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
-        for info in infoList {
-            guard let owner = info[kCGWindowOwnerName as String] as? String,
-                  owner.localizedCaseInsensitiveCompare("Orca") == .orderedSame,
-                  let name = info[kCGWindowName as String] as? String,
-                  !name.isEmpty else { continue }
-            let lowerName = name.lowercased()
-            if lowerNeedles.contains(where: { lowerName.contains($0) }) {
-                return true
-            }
-        }
-        return false
     }
 
     private static func raiseOrcaWindow(matching needles: [String]) {
@@ -1154,20 +1169,36 @@ struct TerminalActivator {
             DispatchQueue.global(qos: .userInitiated).async {
                 _ = runProcess(bin, args: ["worktree", "activate", "--worktree", selector, "--json"])
             }
-        case .bot(let slug, let displayName):
+        case .bot(let slug, let chatId, let displayName):
             var needles: [String] = []
             if let displayName, !displayName.isEmpty { needles.append(displayName) }
             if !needles.contains(where: { $0.caseInsensitiveCompare(slug) == .orderedSame }) {
                 needles.append(slug)
             }
-            // Reuse an already-open bot window so repeated clicks never spawn duplicates.
-            if hasOpenOrcaWindow(matching: needles) {
+            guard let bin = findOrcaBinary() else {
                 raiseOrcaWindow(matching: needles)
                 return
             }
-            guard let bin = findOrcaBinary() else { return }
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = runProcess(bin, args: ["open", "--new-window", "--bot", slug, "--json"])
+                let resolvedChatId: String?
+                if let chatId, !chatId.isEmpty {
+                    resolvedChatId = chatId
+                } else if let data = runProcess(bin, args: ["bot", "chats", "--bot", slug, "--json"]) {
+                    resolvedChatId = parsePrimaryOrcaBotChatId(from: data)
+                } else {
+                    resolvedChatId = nil
+                }
+
+                if let resolvedChatId {
+                    _ = runProcess(bin, args: [
+                        "bot", "chats", "open", resolvedChatId,
+                        "--bot", slug, "--focus", "--json",
+                    ])
+                    return
+                }
+                DispatchQueue.main.async {
+                    raiseOrcaWindow(matching: needles)
+                }
             }
         case .agentSession(let id, let fallbackCwd):
             guard let bin = findOrcaBinary() else { return }

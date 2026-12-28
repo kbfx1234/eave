@@ -84,18 +84,14 @@ xcrun actool \
     "$REPO_ROOT/Assets.xcassets" \
     "$REPO_ROOT/AppIcon.icon"
 
-# Finder still relies on CFBundleIconFile/AppIcon.icns for some copied or
-# unsigned bundles. Keep a checked-in fallback so CI artifacts do not regress to
-# the generic app icon if actool changes its AppIcon.icon output behavior.
-if [ ! -s "$CONTENTS_DIR/Resources/AppIcon.icns" ]; then
-    if [ -s "$REPO_ROOT/Sources/Eave/Resources/AppIcon.icns" ]; then
-        cp "$REPO_ROOT/Sources/Eave/Resources/AppIcon.icns" \
-            "$CONTENTS_DIR/Resources/AppIcon.icns"
-        echo "==> Copied fallback AppIcon.icns"
-    else
-        echo "ERROR: AppIcon.icns was not generated and no fallback icon exists" >&2
-        exit 1
-    fi
+# Always prefer the checked-in high-craft AppIcon.icns fallback for Finder/DMG
+# consistency alongside actool's compiled Assets.car.
+if [ -s "$REPO_ROOT/Sources/Eave/Resources/AppIcon.icns" ]; then
+    cp "$REPO_ROOT/Sources/Eave/Resources/AppIcon.icns" \
+        "$CONTENTS_DIR/Resources/AppIcon.icns"
+elif [ ! -s "$CONTENTS_DIR/Resources/AppIcon.icns" ]; then
+    echo "ERROR: AppIcon.icns was not generated and no fallback icon exists" >&2
+    exit 1
 fi
 
 # Copy the SPM resource bundle into Contents/Resources/ — putting it at the .app
@@ -141,9 +137,13 @@ echo "==> App bundle assembled at $APP_DIR"
 
 # ---------------------------------------------------------------------------
 # Developer ID signing. Skippable via SKIP_SIGN=1 for local dev builds.
-# Override the identity with SIGN_IDENTITY=... if you have a different cert.
+# Set SIGN_IDENTITY=... explicitly, or let the script auto-detect a local
+# Developer ID Application certificate before falling back to ad-hoc signing.
 # ---------------------------------------------------------------------------
-SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: xuteng wang (K46MBL36P8)}"
+SIGN_IDENTITY="${SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ] && [ "${SKIP_SIGN:-0}" != "1" ]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep "Developer ID Application" | head -1 | sed 's/.*"\(.*\)".*/\1/' || true)"
+fi
 APP_SIGNED=false
 
 # Downloaded frameworks and local Finder operations can leave quarantine,
@@ -181,7 +181,7 @@ adhoc_sign_app_for_local_permissions() {
 if [ "${SKIP_SIGN:-0}" = "1" ]; then
     echo "==> SKIP_SIGN=1 — skipping Developer ID signing"
     adhoc_sign_app_for_local_permissions
-elif security find-identity -v -p codesigning | grep -q "$(printf '%s' "$SIGN_IDENTITY" | sed 's/[][\\.^$*/]/\\&/g')"; then
+elif [ -n "$SIGN_IDENTITY" ] && security find-identity -v -p codesigning | grep -q "$(printf '%s' "$SIGN_IDENTITY" | sed 's/[][\\.^$*/]/\\&/g')"; then
     echo "==> Signing with '$SIGN_IDENTITY' (inside-out for Sparkle, then outer bundle)"
     SPARKLE_FW="$CONTENTS_DIR/Frameworks/Sparkle.framework"
     SPARKLE_B="$SPARKLE_FW/Versions/B"
